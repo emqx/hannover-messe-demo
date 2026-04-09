@@ -7,18 +7,27 @@ A robotic arm runs a pick-and-place cycle. When a visitor empties the source bin
 ## Architecture
 
 ```
-SO-101 Arm (USB) ──► Mac Mini (EMQX broker) ◄── PuppyPi Dog (WiFi/MQTT)
-       │                    │                         │
-   pick fails          Rule Engine              walk + inspect
-       │              fault → dispatch                │
-       └──► arm/fault ──────────────────► arm/fault ──┘
+SO-101 Arm (USB) ──► Mac Mini (EMQX + Analyzer) ◄── PuppyPi Dog (WiFi/MQTT)
+       │                    │                              │
+   pick fails          Rule Engine                  walk + photograph
+       │              fault → dispatch                     │
+       └── arm/fault ──►    ├────────────────► arm/fault ──┘
+                            │                       │
+                            │               dog/camera (JPEG)
+                            │                       │
+                            ◄───────────────────────┘
                             │
-                     dog/status (diagnosis)
+                       YOLO inference
+                            │
+                  inspection/result + operator/alert
+                            │
+                       arm/resume
 ```
 
 - **SO-101 Arm** -- 6-DOF robotic arm, servo feedback only (no camera). Detects *that* the pick failed, not *why*.
-- **PuppyPi Dog** -- Raspberry Pi 5 quadruped running ROS in Docker. Dispatched to physically inspect the source bin.
-- **EMQX** -- MQTT broker with Rule Engine orchestrating fault → dispatch → inspect → diagnose.
+- **PuppyPi Dog** -- Raspberry Pi 5 quadruped running ROS in Docker. Walks to source bin, captures a photo, publishes it over MQTT.
+- **Analyzer** -- YOLO v8n running natively on Mac Mini (Metal GPU). Classifies the camera frame and publishes a diagnosis.
+- **EMQX** -- MQTT broker with Rule Engine orchestrating fault → dispatch → inspect → classify → resolve.
 
 ## MQTT Topics
 
@@ -26,8 +35,11 @@ SO-101 Arm (USB) ──► Mac Mini (EMQX broker) ◄── PuppyPi Dog (WiFi/MQ
 |-------|-----------|---------|
 | `.../arm/fault` | Arm | Pick failure detected |
 | `.../arm/telemetry` | Arm | Successful pick cycle |
-| `.../arm/resume` | Operator / Rule Engine | Resume arm after fault |
-| `.../dog/status` | Dog | Dispatch ack, inspection result |
+| `.../arm/resume` | Analyzer / Operator | Resume arm after fault |
+| `.../dog/status` | Dog | Dispatch ack, inspection complete |
+| `.../dog/camera` | Dog | JPEG frame from inspection point |
+| `.../inspection/result` | Analyzer | YOLO classification + confidence |
+| `.../operator/alert` | Analyzer | Human-readable recommendation |
 
 ## Components
 
@@ -79,7 +91,19 @@ python inspect_episode.py --dataset /path/to/dataset --episode 2 --window 60
 
 ### `puppy_responder.py` -- PuppyPi Fault Responder
 
-Subscribes to the arm fault topic. On fault, the dog stands up, walks to the inspection point, nods (inspects), publishes a diagnosis, and sits back down.
+Subscribes to the arm fault topic. On fault, the dog:
+
+1. Stands up
+2. Walks forward (~one body length via `cmd_vel`)
+3. Turns right to face the source bin
+4. Captures photos and publishes them to `.../dog/camera`
+5. Nods
+6. Turns left, walks back to station
+7. Sits down
+
+The actual diagnosis comes from the analyzer on the Mac Mini.
+
+Uses ROS2 `cmd_vel` (Twist) for walking/turning. Falls back to action groups if ROS2 is unavailable.
 
 **Run (SSH into Raspberry Pi, copy into the running container, execute):**
 
@@ -95,15 +119,62 @@ Replace `82df` with the actual container ID (`docker ps`).
 |------|---------|---------|-------------|
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--camera` | `CAMERA_DEVICE` | `0` | Camera device index or path |
+| `--no-camera` | | off | Skip camera, nod-only inspection |
+| `--num-photos` | | `3` | Photos to capture at inspection point |
+| `--walk-speed` | | `0.10` | Forward walk speed (m/s) |
+| `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length) |
+| `--turn-speed` | | `0.5` | Turn speed (rad/s) |
+| `--turn-duration` | | `3.0` | Turn duration in seconds (~90 degrees) |
+| `--no-walk` | | off | Disable cmd_vel, use action groups only |
+
+Tune `--walk-*` and `--turn-*` on the actual arena surface. The PuppyPi walks ~0.10-0.12 m/s; a body length is ~25cm, so ~2.5s at default speed.
+
+### `analyzer.py` -- AI Inspection Analyzer
+
+Runs on the Mac Mini. Collects camera frames from the dog, classifies when `inspection_complete` arrives (or after a timeout). Runs YOLO v8n on the last frame (3 classes: `empty_bin`, `wrong_item`, `clear`) and publishes one result per inspection to `.../inspection/result` and `.../operator/alert`.
+
+**Requirements:** Python 3, `paho-mqtt`, `opencv-python`, `numpy`, `ultralytics`
+
+**Run (on Mac Mini):**
+
+```bash
+ssh runner@192.168.13.189
+python analyzer.py
+```
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
+| `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--model` | `YOLO_MODEL` | `hannover-best.pt` | Path to trained YOLO model |
+| `--device` | `INFERENCE_DEVICE` | `mps` | Inference device (mps/cpu/cuda) |
+| `--auto-resume` | | off | Auto-publish `.../arm/resume` after classification |
+| `--resume-delay` | | `5.0` | Seconds to wait before auto-resume |
+| `--mock` | | off | Random classification without YOLO (pipeline testing) |
+| `--save-images` | | off | Save received JPEGs to directory (training data collection) |
+
+**Testing the pipeline without a trained model:**
+
+```bash
+python analyzer.py --mock --auto-resume
+```
+
+**Collecting training data** -- run the demo loop with `--save-images`, then label the saved JPEGs:
+
+```bash
+python analyzer.py --mock --save-images ./training-data --auto-resume
+```
 
 ## Demo Flow
 
 1. Arm replays pick-and-place in a loop
 2. Visitor removes object from source bin
 3. Arm gripper closes on nothing -- arm returns to initial position, fault published to EMQX
-4. PuppyPi receives fault, walks to source bin, inspects
-5. Dog publishes diagnosis (`source_bin_empty`), returns to rest
-6. Resume command sent to `.../arm/resume` (via Rule Engine, dashboard button, or CLI)
-7. Arm resumes cycling
+4. PuppyPi receives fault, walks to source bin, captures photo, publishes to `.../dog/camera`
+5. Analyzer receives image, runs YOLO -- publishes classification to `.../inspection/result` and recommendation to `.../operator/alert`
+6. Dog nods, returns to rest
+7. Resume command sent to `.../arm/resume` (auto-resume from analyzer, Rule Engine, or manual)
+8. Arm resumes cycling
 
 To resume manually: `mosquitto_pub -h <broker> -t "emqx/hannover/demo/arm/resume" -m "go"`
