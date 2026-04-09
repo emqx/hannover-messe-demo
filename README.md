@@ -68,6 +68,15 @@ All options can be set via CLI flags or environment variables (CLI takes precede
 python run.py --debug
 ```
 
+### `inspect_episode.py` -- Episode Inspector
+
+Prints per-window movement summary for a recorded episode and recommends `--start-step` / `--end-step` values for `run.py`.
+
+```bash
+python inspect_episode.py
+python inspect_episode.py --dataset /path/to/dataset --episode 2 --window 60
+```
+
 ### `puppy_responder.py` -- PuppyPi Fault Responder
 
 Subscribes to the arm fault topic. On fault, the dog stands up, walks to the inspection point, nods (inspects), publishes a diagnosis, and sits back down.
