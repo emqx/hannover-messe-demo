@@ -2,6 +2,7 @@ import argparse
 import os
 import time
 import json
+import threading
 import paho.mqtt.client as mqtt
 import pandas as pd
 from pathlib import Path
@@ -76,8 +77,27 @@ if args.debug:
         robot.disconnect()
     raise SystemExit(0)
 
+# --- Initial position (first action in the episode) ---
+initial_action = actions[args.start_step]
+
 # --- Connect MQTT ---
+resume_event = threading.Event()
+resume_event.set()  # start unblocked
+
+RESUME_TOPIC = f"{args.topic_prefix}/arm/resume"
+
+def on_connect(client, userdata, flags, rc):
+    client.subscribe(RESUME_TOPIC)
+    print(f"Subscribed to {RESUME_TOPIC}")
+
+def on_message(client, userdata, msg):
+    if msg.topic == RESUME_TOPIC:
+        print("Resume command received")
+        resume_event.set()
+
 client = mqtt.Client()
+client.on_connect = on_connect
+client.on_message = on_message
 client.connect(args.broker, 1883)
 client.loop_start()
 
@@ -99,8 +119,13 @@ try:
 
                 if gripper_pos < args.gripper_threshold:
                     pick_failed = True
+                    break
 
         if pick_failed:
+            # Return arm to initial position
+            robot.send_action(initial_action)
+            time.sleep(0.5)
+
             client.publish(f"{args.topic_prefix}/arm/fault", json.dumps({
                 "source": "so101_follower",
                 "type": "pick_failed",
@@ -108,7 +133,12 @@ try:
                 "cycle": cycle,
                 "timestamp": time.time()
             }))
-            print(f">>> Cycle {cycle}: PICK FAILED - fault published to EMQX")
+            print(f">>> Cycle {cycle}: PICK FAILED - returned to initial position, waiting for resume on {RESUME_TOPIC}")
+
+            # Wait for resume command
+            resume_event.clear()
+            resume_event.wait()
+            print("Resuming...")
         else:
             client.publish(f"{args.topic_prefix}/arm/telemetry", json.dumps({
                 "source": "so101_follower",

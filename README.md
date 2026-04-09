@@ -24,15 +24,16 @@ SO-101 Arm (USB) ──► Mac Mini (EMQX broker) ◄── PuppyPi Dog (WiFi/MQ
 
 | Topic | Publisher | Purpose |
 |-------|-----------|---------|
-| `factory-.../arm/fault` | Arm | Pick failure detected |
-| `factory-.../arm/telemetry` | Arm | Successful pick cycle |
-| `factory-.../dog/status` | Dog | Dispatch ack, inspection result |
+| `.../arm/fault` | Arm | Pick failure detected |
+| `.../arm/telemetry` | Arm | Successful pick cycle |
+| `.../arm/resume` | Operator / Rule Engine | Resume arm after fault |
+| `.../dog/status` | Dog | Dispatch ack, inspection result |
 
 ## Components
 
 ### `run.py` -- Robotic Arm Controller
 
-Replays a recorded pick-and-place episode on the SO-101 arm in a loop. At a configured step, checks the gripper position -- if the gripper closed on nothing (below threshold), publishes a fault to EMQX.
+Replays a recorded pick-and-place episode on the SO-101 arm in a loop. At a configured step, checks the gripper position -- if the gripper closed on nothing (below threshold), publishes a fault to EMQX, returns the arm to its initial position, and waits for a resume command on `.../arm/resume` before continuing.
 
 **Requirements:** Python 3, `paho-mqtt`, `pandas`, `lerobot`
 
@@ -90,7 +91,10 @@ Replace `82df` with the actual container ID (`docker ps`).
 
 1. Arm replays pick-and-place in a loop
 2. Visitor removes object from source bin
-3. Arm gripper closes on nothing -- fault published to EMQX
+3. Arm gripper closes on nothing -- arm returns to initial position, fault published to EMQX
 4. PuppyPi receives fault, walks to source bin, inspects
 5. Dog publishes diagnosis (`source_bin_empty`), returns to rest
-6. Cycle repeats
+6. Resume command sent to `.../arm/resume` (via Rule Engine, dashboard button, or CLI)
+7. Arm resumes cycling
+
+To resume manually: `mosquitto_pub -h <broker> -t "emqx/hannover/demo/arm/resume" -m "go"`
