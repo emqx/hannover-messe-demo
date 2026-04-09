@@ -86,7 +86,7 @@ resume_event.set()  # start unblocked
 
 RESUME_TOPIC = f"{args.topic_prefix}/arm/resume"
 
-def on_connect(client, userdata, flags, rc):
+def on_connect(client, userdata, flags, rc, properties=None):
     client.subscribe(RESUME_TOPIC)
     print(f"Subscribed to {RESUME_TOPIC}")
 
@@ -95,7 +95,7 @@ def on_message(client, userdata, msg):
         print("Resume command received")
         resume_event.set()
 
-client = mqtt.Client()
+client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 client.on_connect = on_connect
 client.on_message = on_message
 client.connect(args.broker, 1883)
