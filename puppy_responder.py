@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """PuppyPi MQTT fault responder - runs inside the Noetic container."""
+import argparse
+import os
 import json
 import time
 import threading
@@ -7,10 +9,17 @@ import paho.mqtt.client as mqtt
 
 from action_group_control import runActionGroup, stopActionGroup
 
-MQTT_BROKER = "broker.emqx.io"  # your EMQX broker
-FAULT_TOPIC = "factory-1cce3cf1-cfb3-495f-b3bc-5a12179e5c74/arm/fault"
-TELEMETRY_TOPIC = "factory-1cce3cf1-cfb3-495f-b3bc-5a12179e5c74/arm/telemetry"
-DOG_STATUS_TOPIC = "factory-1cce3cf1-cfb3-495f-b3bc-5a12179e5c74/dog/status"
+# --- CLI + env config ---
+parser = argparse.ArgumentParser(description="PuppyPi fault responder")
+parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "broker.emqx.io"),
+                    help="MQTT broker address")
+parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"),
+                    help="MQTT topic prefix")
+args = parser.parse_args()
+
+FAULT_TOPIC = f"{args.topic_prefix}/arm/fault"
+TELEMETRY_TOPIC = f"{args.topic_prefix}/arm/telemetry"
+DOG_STATUS_TOPIC = f"{args.topic_prefix}/dog/status"
 
 busy = False
 
@@ -79,7 +88,7 @@ def main():
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
     client.on_message = on_message
-    client.connect(MQTT_BROKER, 1883)
+    client.connect(args.broker, 1883)
 
     print("PuppyPi fault responder running...")
     client.loop_forever()

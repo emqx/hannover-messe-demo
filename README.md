@@ -45,16 +45,27 @@ conda activate lerobot
 python run.py
 ```
 
-**Configuration (in-file constants):**
+All options can be set via CLI flags or environment variables (CLI takes precedence):
 
-| Constant | Description |
-|----------|-------------|
-| `ROBOT_PORT` | USB serial port for the SO-101 |
-| `MQTT_BROKER` | EMQX broker address |
-| `EPISODE` | Which recorded episode to replay |
-| `GRIPPER_CHECK_STEP` | Step number to check gripper state |
-| `GRIPPER_EMPTY_THRESHOLD` | Gripper position below this = failed pick |
-| `START_STEP` / `END_STEP` | Trim the replay range |
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--port` | `ROBOT_PORT` | `/dev/tty.usbmodem5B3E1199171` | USB serial port |
+| `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
+| `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--dataset` | `DATASET_PATH` | `~/.cache/.../demo3` | Dataset directory |
+| `--episode` | `EPISODE` | `0` | Episode to replay |
+| `--gripper-check-step` | `GRIPPER_CHECK_STEP` | `180` | Step to check gripper |
+| `--gripper-threshold` | `GRIPPER_EMPTY_THRESHOLD` | `19.0` | Below this = failed pick |
+| `--start-step` | `START_STEP` | `0` | First step to replay |
+| `--end-step` | `END_STEP` | `345` | Last step to replay |
+| `--fps` | `FPS` | `30` | Playback speed |
+| `--debug` | `DEBUG=1` | off | Print gripper values every step, then exit |
+
+**Debug mode** -- run one pass printing gripper position at every step to find the right threshold and check step:
+
+```bash
+python run.py --debug
+```
 
 ### `puppy_responder.py` -- PuppyPi Fault Responder
 
@@ -69,6 +80,11 @@ docker exec -it 82df /bin/bash -c "cd /home/ubuntu/software/puppypi_control && p
 ```
 
 Replace `82df` with the actual container ID (`docker ps`).
+
+| Flag | Env var | Default | Description |
+|------|---------|---------|-------------|
+| `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
+| `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
 
 ## Demo Flow
 
