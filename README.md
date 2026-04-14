@@ -289,11 +289,15 @@ open dashboard.html
 python3 -m http.server 8000   # then visit http://localhost:8000/dashboard.html
 ```
 
-The broker and topic prefix can be overridden via query string:
+The broker and topic prefix can be configured two ways:
 
-```
-dashboard.html?broker=wss://broker.emqx.io:8084/mqtt&prefix=emqx/hannover/demo
-```
+1. **Settings modal** (gear icon in the header) — lets you set broker URL, topic prefix, username, and password. Saved to `localStorage`. Click **Save & connect** to tear down the current MQTT client and reconnect with the new settings.
+2. **URL query string** — overrides the stored values on next load:
+   ```
+   dashboard.html?broker=wss://broker.emqx.io:8084/mqtt&prefix=emqx/hannover/demo
+   ```
+
+The broker URL supports `ws://` (plain) and `wss://` (TLS). For private brokers with self-signed TLS certificates, trust the CA at the OS or browser level first — the browser's TLS stack can't be overridden from JavaScript.
 
 What it shows:
 - Connection status (top right) with the active topic prefix.

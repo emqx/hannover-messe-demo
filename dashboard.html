@@ -220,6 +220,96 @@
     }
     .controls.expanded .tricks { display: inline-flex; gap: 8px; }
     .controls .tricks { display: none; }
+
+    /* Gear button + settings modal */
+    .gear {
+      background: transparent;
+      border: 1px solid var(--border);
+      color: var(--muted);
+      border-radius: 6px;
+      padding: 4px 10px;
+      cursor: pointer;
+      font-size: 14px;
+    }
+    .gear:hover { color: var(--text); border-color: var(--accent); }
+
+    .modal-overlay {
+      position: fixed; inset: 0;
+      background: rgba(6, 10, 16, 0.7);
+      display: flex; align-items: center; justify-content: center;
+      z-index: 10;
+    }
+    .modal-overlay.hidden { display: none; }
+    .modal {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 24px;
+      width: min(460px, 90vw);
+      max-height: 90vh;
+      overflow-y: auto;
+    }
+    .modal h2 {
+      margin: 0 0 4px 0;
+      font-size: 18px;
+      font-weight: 600;
+    }
+    .modal .hint {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 18px;
+      line-height: 1.4;
+    }
+    .modal label {
+      display: block;
+      font-size: 12px;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.08em;
+      margin: 14px 0 4px;
+    }
+    .modal input {
+      width: 100%;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 10px;
+      color: var(--text);
+      font: inherit;
+      font-size: 14px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .modal input:focus { outline: none; border-color: var(--accent); }
+    .modal .row {
+      display: flex;
+      gap: 10px;
+      justify-content: flex-end;
+      margin-top: 22px;
+    }
+    .modal button {
+      font: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 8px 16px;
+      cursor: pointer;
+    }
+    .modal button:hover { background: #2f3949; border-color: var(--accent); }
+    .modal button.primary {
+      background: var(--accent);
+      color: #0b1220;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .modal button.primary:hover { background: #7bb6fc; }
+    .modal .tls-note {
+      font-size: 11px;
+      color: var(--muted);
+      margin-top: 6px;
+      font-style: italic;
+    }
   </style>
 </head>
 <body>
@@ -230,8 +320,34 @@
       <span id="conn-label">connecting…</span>
       <span style="color: var(--border); margin: 0 8px;">|</span>
       <span id="prefix-label" style="font-family: ui-monospace, Menlo, monospace;"></span>
+      <button class="gear" id="gear" title="Connection settings" style="margin-left: 12px;">⚙</button>
     </div>
   </header>
+
+  <div class="modal-overlay hidden" id="settings-overlay">
+    <div class="modal">
+      <h2>Connection settings</h2>
+      <div class="hint">Saved in this browser's localStorage. URL query params (<code>?broker=…&amp;prefix=…</code>) override on next reload.</div>
+
+      <label for="cfg-broker">Broker URL</label>
+      <input id="cfg-broker" placeholder="wss://broker.emqx.io:8084/mqtt" spellcheck="false" autocomplete="off">
+      <div class="tls-note">For self-signed TLS certs, trust the CA at the OS/browser level — browsers don't let JS override it.</div>
+
+      <label for="cfg-prefix">Topic prefix</label>
+      <input id="cfg-prefix" placeholder="emqx/hannover/demo" spellcheck="false" autocomplete="off">
+
+      <label for="cfg-username">Username (optional)</label>
+      <input id="cfg-username" spellcheck="false" autocomplete="off">
+
+      <label for="cfg-password">Password (optional)</label>
+      <input id="cfg-password" type="password" autocomplete="off">
+
+      <div class="row">
+        <button id="cfg-cancel">Cancel</button>
+        <button class="primary" id="cfg-save">Save &amp; connect</button>
+      </div>
+    </div>
+  </div>
 
   <div class="controls" id="controls">
     <button class="primary" data-cmd="inspect" title="Dispatch the dog to inspect the source bin">Inspect</button>
@@ -296,10 +412,34 @@
   </main>
 
   <script>
-    const params = new URLSearchParams(location.search);
-    const BROKER = params.get("broker") || "wss://broker.emqx.io:8084/mqtt";
-    const PREFIX = params.get("prefix") || "emqx/hannover/demo";
-    document.getElementById("prefix-label").textContent = PREFIX;
+    // --- Settings (localStorage + URL query overrides) ---
+    const DEFAULTS = {
+      broker: "wss://broker.emqx.io:8084/mqtt",
+      prefix: "emqx/hannover/demo",
+      username: "",
+      password: "",
+    };
+    const STORAGE_KEY = "hmd-dashboard-config";
+
+    function loadSettings() {
+      const params = new URLSearchParams(location.search);
+      let saved = {};
+      try { saved = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}"); } catch (e) {}
+      return {
+        broker: params.get("broker") || saved.broker || DEFAULTS.broker,
+        prefix: params.get("prefix") || saved.prefix || DEFAULTS.prefix,
+        username: saved.username || "",
+        password: saved.password || "",
+      };
+    }
+    function saveSettings(s) {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    }
+
+    const settings = loadSettings();
+    // PREFIX is mutable -- reassigned when the user changes the topic prefix via the modal.
+    // Everywhere we build topic strings we use settings.prefix (not a captured const).
+    document.getElementById("prefix-label").textContent = settings.prefix;
 
     // --- helpers ---
     const $ = id => document.getElementById(id);
@@ -358,7 +498,8 @@
 
     // --- Command bar ---
     function sendDogCommand(payload) {
-      client.publish(`${PREFIX}/dog/command`, JSON.stringify({
+      if (!client || !client.connected) return log("dog/command", "(not connected)");
+      client.publish(`${settings.prefix}/dog/command`, JSON.stringify({
         source: "dashboard",
         timestamp: Date.now() / 1000,
         ...payload,
@@ -377,51 +518,95 @@
       if (btn.dataset.cmd === "inspect") {
         sendDogCommand({ type: "inspect", cycle: 0 });
       } else if (btn.dataset.cmd === "resume") {
-        const payload = JSON.stringify({
+        if (!client || !client.connected) return log("arm/resume", "(not connected)");
+        client.publish(`${settings.prefix}/arm/resume`, JSON.stringify({
           source: "dashboard",
           timestamp: Date.now() / 1000,
-        });
-        client.publish(`${PREFIX}/arm/resume`, payload);
+        }));
         log("arm/resume", "sent from dashboard");
       } else if (btn.dataset.action) {
         sendDogCommand({ type: "action", name: btn.dataset.action });
       }
     });
 
+    // --- Settings modal ---
+    const overlay = $("settings-overlay");
+    function openSettings() {
+      $("cfg-broker").value = settings.broker;
+      $("cfg-prefix").value = settings.prefix;
+      $("cfg-username").value = settings.username;
+      $("cfg-password").value = settings.password;
+      overlay.classList.remove("hidden");
+      $("cfg-broker").focus();
+    }
+    function closeSettings() { overlay.classList.add("hidden"); }
+    $("gear").addEventListener("click", openSettings);
+    $("cfg-cancel").addEventListener("click", closeSettings);
+    overlay.addEventListener("click", e => { if (e.target === overlay) closeSettings(); });
+    document.addEventListener("keydown", e => { if (e.key === "Escape") closeSettings(); });
+    $("cfg-save").addEventListener("click", () => {
+      settings.broker = $("cfg-broker").value.trim() || DEFAULTS.broker;
+      settings.prefix = $("cfg-prefix").value.trim().replace(/\/$/, "") || DEFAULTS.prefix;
+      settings.username = $("cfg-username").value;
+      settings.password = $("cfg-password").value;
+      saveSettings(settings);
+      $("prefix-label").textContent = settings.prefix;
+      closeSettings();
+      connect();
+    });
+
     // --- MQTT ---
-    const client = mqtt.connect(BROKER, { reconnectPeriod: 2000, keepalive: 30 });
+    let client = null;
 
-    client.on("connect", () => {
-      $("conn-dot").className = "dot ok";
-      $("conn-label").textContent = "connected";
-      client.subscribe([
-        `${PREFIX}/arm/fault`,
-        `${PREFIX}/arm/telemetry`,
-        `${PREFIX}/arm/resume`,
-        `${PREFIX}/dog/status`,
-        `${PREFIX}/dog/camera`,
-        `${PREFIX}/dog/battery`,
-        `${PREFIX}/inspection/result`,
-        `${PREFIX}/operator/alert`,
-      ]);
-      log("dashboard", "subscribed");
-    });
-    client.on("reconnect", () => {
-      $("conn-dot").className = "dot warn";
-      $("conn-label").textContent = "reconnecting…";
-    });
-    client.on("error", err => {
-      $("conn-dot").className = "dot err";
-      $("conn-label").textContent = "error: " + err.message;
-    });
-    client.on("close", () => {
-      $("conn-dot").className = "dot err";
-      $("conn-label").textContent = "disconnected";
-    });
+    function connect() {
+      if (client) {
+        try { client.end(true); } catch (e) {}
+        client = null;
+      }
+      $("conn-dot").className = "dot";
+      $("conn-label").textContent = "connecting…";
 
-    client.on("message", (topic, payload) => {
+      const opts = { reconnectPeriod: 2000, keepalive: 30 };
+      if (settings.username) opts.username = settings.username;
+      if (settings.password) opts.password = settings.password;
+
+      try {
+        client = mqtt.connect(settings.broker, opts);
+      } catch (err) {
+        $("conn-dot").className = "dot err";
+        $("conn-label").textContent = "bad URL: " + err.message;
+        return;
+      }
+
+      client.on("connect", () => {
+        $("conn-dot").className = "dot ok";
+        $("conn-label").textContent = "connected";
+        const topics = [
+          "arm/fault", "arm/telemetry", "arm/resume",
+          "dog/status", "dog/camera", "dog/battery",
+          "inspection/result", "operator/alert",
+        ].map(t => `${settings.prefix}/${t}`);
+        client.subscribe(topics);
+        log("dashboard", `subscribed to ${topics.length} topics on ${settings.prefix}`);
+      });
+      client.on("reconnect", () => {
+        $("conn-dot").className = "dot warn";
+        $("conn-label").textContent = "reconnecting…";
+      });
+      client.on("error", err => {
+        $("conn-dot").className = "dot err";
+        $("conn-label").textContent = "error: " + err.message;
+      });
+      client.on("close", () => {
+        $("conn-dot").className = "dot err";
+        $("conn-label").textContent = "disconnected";
+      });
+      client.on("message", onMessage);
+    }
+
+    function onMessage(topic, payload) {
       // dog/camera is binary JPEG, everything else is JSON
-      if (topic === `${PREFIX}/dog/camera`) {
+      if (topic === `${settings.prefix}/dog/camera`) {
         addPhoto(payload);
         log("dog/camera", `photo ${photoIdx} (${payload.length} bytes)`);
         return;
@@ -431,7 +616,7 @@
       try { msg = JSON.parse(payload.toString()); }
       catch (e) { log(topic, "malformed: " + payload.toString().slice(0, 80)); return; }
 
-      const sub = topic.slice(PREFIX.length + 1);
+      const sub = topic.slice(settings.prefix.length + 1);
 
       if (sub === "arm/fault") {
         setState("arm", "FAULT", "err", `${msg.type || "pick_failed"} · cycle ${msg.cycle ?? "?"}`);
@@ -477,7 +662,10 @@
         }
         log(sub, msg.classification || msg.type);
       }
-    });
+    }
+
+    // Kick off the initial connection
+    connect();
   </script>
 </body>
 </html>
