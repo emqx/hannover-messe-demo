@@ -66,12 +66,33 @@ parser.add_argument("--capture-loop", action="store_true",
                          "to dog/camera so analyzer --save-images can collect them.")
 parser.add_argument("--capture-count", type=int, default=0,
                     help="Capture-loop: stop after N cycles (0 = loop until Ctrl+C)")
+parser.add_argument("--battery-interval", type=float, default=10.0,
+                    help="Seconds between battery telemetry publishes on <prefix>/dog/battery "
+                         "(default: 10, set 0 to disable)")
 args = parser.parse_args()
 
 FAULT_TOPIC = f"{args.topic_prefix}/arm/fault"
 TELEMETRY_TOPIC = f"{args.topic_prefix}/arm/telemetry"
 DOG_STATUS_TOPIC = f"{args.topic_prefix}/dog/status"
 DOG_CAMERA_TOPIC = f"{args.topic_prefix}/dog/camera"
+DOG_BATTERY_TOPIC = f"{args.topic_prefix}/dog/battery"
+DOG_COMMAND_TOPIC = f"{args.topic_prefix}/dog/command"
+
+# Action groups exposed via dashboard command topic. Anything not on this list is rejected
+# so a compromised dashboard can't feed arbitrary filenames into runActionGroup.
+ALLOWED_ACTIONS = {
+    "stand.d6ac", "sit.d6ac", "lie_down.d6ac",
+    "bow.d6ac", "nod.d6ac", "shake_head.d6ac",
+    "wave.d6ac", "shake_hands.d6ac", "stretch.d6ac",
+    "push-up.d6ac", "press-up.d6ac", "jump.d6ac",
+    "moonwalk.d6ac", "spacewalk.d6ac", "pee.d6ac",
+    "boxing.d6ac", "boxing2.d6ac",
+    "kick_ball_left.d6ac", "kick_ball_right.d6ac",
+}
+
+# 2S LiPo voltage-to-percent mapping (millivolts)
+BATTERY_FULL_MV = 8400
+BATTERY_EMPTY_MV = 6600
 
 busy = False
 
@@ -85,17 +106,26 @@ _ros_ready = False
 _bridge = None
 
 _go_home_srv = None
+_battery_mv = None
+_battery_lock = threading.Lock()
 
 try:
     import rospy
     from std_srvs.srv import Empty
     from sensor_msgs.msg import Image
+    from std_msgs.msg import UInt16
     from puppy_control.msg import Velocity, Pose
     import numpy as np
     import cv2
 
     _Velocity = Velocity
     rospy.init_node('puppy_responder', anonymous=True, disable_signals=True)
+
+    def _on_battery(msg):
+        global _battery_mv
+        with _battery_lock:
+            _battery_mv = int(msg.data)
+    rospy.Subscriber('/ros_robot_controller/battery', UInt16, _on_battery)
 
     # /puppy_control/go_home resets the internal pose state to a canonical stand --
     # calling it before sit action groups keeps the legs from starting out of alignment.
@@ -169,6 +199,32 @@ def _image_msg_to_bgr(msg):
         yuyv = buf.reshape(msg.height, msg.width, 2)
         return cv2.cvtColor(yuyv, cv2.COLOR_YUV2BGR_YUYV)
     raise ValueError(f"unsupported image encoding: {msg.encoding}")
+
+
+def _battery_percent(mv):
+    """Map 2S LiPo millivolts to a clamped 0-100 percent."""
+    pct = (mv - BATTERY_EMPTY_MV) / (BATTERY_FULL_MV - BATTERY_EMPTY_MV) * 100
+    return max(0, min(100, int(round(pct))))
+
+
+def battery_publisher(client):
+    """Background loop: publish battery telemetry every --battery-interval seconds."""
+    if args.battery_interval <= 0:
+        return
+    while True:
+        time.sleep(args.battery_interval)
+        with _battery_lock:
+            mv = _battery_mv
+        if mv is None:
+            continue
+        client.publish(DOG_BATTERY_TOPIC, json.dumps({
+            "source": "puppypi",
+            "type": "battery",
+            "mv": mv,
+            "voltage": round(mv / 1000, 2),
+            "percent": _battery_percent(mv),
+            "timestamp": time.time(),
+        }))
 
 
 def reset_to_sit(settle=0.8):
@@ -331,18 +387,57 @@ def on_connect(client, userdata, flags, rc, properties=None):
         return
     client.subscribe(FAULT_TOPIC)
     client.subscribe(TELEMETRY_TOPIC)
-    print(f"Subscribed on {FAULT_TOPIC} and {TELEMETRY_TOPIC}")
+    client.subscribe(DOG_COMMAND_TOPIC)
+    print(f"Subscribed on {FAULT_TOPIC}, {TELEMETRY_TOPIC}, and {DOG_COMMAND_TOPIC}")
+
+
+def run_action(name):
+    """Play a whitelisted action group, logging any rejection."""
+    if name not in ALLOWED_ACTIONS:
+        print(f"Command rejected: action '{name}' not in allowlist")
+        return
+    print(f"Running action: {name}")
+    runActionGroup(name, wait=True)
 
 
 def on_message(client, userdata, msg):
+    # Ignore retained messages -- faults and commands are events, not state.
+    # A retained payload left over from a previous session must not trigger dispatch
+    # the moment we reconnect.
+    if getattr(msg, "retain", False):
+        print(f"ignoring retained message on {msg.topic}")
+        return
+
     print(f"received message on {msg.topic}")
     if msg.topic == TELEMETRY_TOPIC:
         return
+
     global busy
+
+    if msg.topic == DOG_COMMAND_TOPIC:
+        try:
+            payload = json.loads(msg.payload)
+        except Exception as e:
+            print(f"Malformed command: {e}")
+            return
+        cmd = payload.get("type")
+        if busy:
+            print(f"Busy, skipping command: {cmd}")
+            return
+        if cmd == "action":
+            threading.Thread(target=run_action, args=(payload.get("name", ""),), daemon=True).start()
+        elif cmd == "inspect":
+            # Route through respond() as if a fault arrived, so the full walk+photograph
+            # flow runs -- same code path as a real arm fault.
+            threading.Thread(target=respond, args=(client, payload), daemon=True).start()
+        else:
+            print(f"Unknown command type: {cmd}")
+        return
+
+    # Default path: arm/fault
     if busy:
         print("Already responding, skipping")
         return
-
     payload = json.loads(msg.payload)
     print(f"Fault received: {payload}")
     threading.Thread(target=respond, args=(client, payload), daemon=True).start()
@@ -405,6 +500,9 @@ def main():
     client.on_connect = on_connect
     client.on_message = on_message
     client.connect(args.broker, 1883)
+
+    # Periodic battery telemetry (runs in both production and capture-loop modes)
+    threading.Thread(target=battery_publisher, args=(client,), daemon=True).start()
 
     if args.capture_loop:
         # Training-data mode: run the MQTT loop in the background so publishes flush while

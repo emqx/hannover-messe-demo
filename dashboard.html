@@ -50,12 +50,15 @@
 
     main {
       display: grid;
-      grid-template-columns: 1fr 1fr 1fr;
+      grid-template-columns: 1fr 1fr 1fr 1fr;
       grid-template-rows: auto auto auto 1fr;
       gap: 16px;
       padding: 16px;
       max-width: 1400px;
       margin: 0 auto;
+    }
+    @media (max-width: 900px) {
+      main { grid-template-columns: 1fr 1fr; }
     }
     .card {
       background: var(--panel);
@@ -168,6 +171,55 @@
     .log .t { color: var(--muted); margin-right: 10px; }
     .log .topic { color: var(--accent); margin-right: 10px; }
     .log .body { color: var(--text); }
+
+    /* Command bar */
+    .controls {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 24px;
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      overflow-x: auto;
+      white-space: nowrap;
+    }
+    .controls button {
+      font: inherit;
+      font-size: 13px;
+      color: var(--text);
+      background: var(--panel-2);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 6px 14px;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .controls button:hover { background: #2f3949; border-color: var(--accent); }
+    .controls button:active { transform: translateY(1px); }
+    .controls button.primary {
+      background: var(--accent);
+      color: #0b1220;
+      border-color: var(--accent);
+      font-weight: 600;
+    }
+    .controls button.primary:hover { background: #7bb6fc; }
+    .controls button.warn {
+      background: var(--warn);
+      color: #2a1a00;
+      border-color: var(--warn);
+      font-weight: 600;
+    }
+    .controls button.warn:hover { background: #fcd34d; }
+    .controls .sep { color: var(--border); margin: 0 4px; }
+    .controls .more {
+      margin-left: auto;
+      color: var(--muted);
+      font-size: 12px;
+      background: transparent;
+      border: 1px dashed var(--border);
+    }
+    .controls.expanded .tricks { display: inline-flex; gap: 8px; }
+    .controls .tricks { display: none; }
   </style>
 </head>
 <body>
@@ -180,6 +232,27 @@
       <span id="prefix-label" style="font-family: ui-monospace, Menlo, monospace;"></span>
     </div>
   </header>
+
+  <div class="controls" id="controls">
+    <button class="primary" data-cmd="inspect" title="Dispatch the dog to inspect the source bin">Inspect</button>
+    <button class="warn" data-cmd="resume" title="Tell the arm to resume its pick-and-place loop">Resume arm</button>
+    <span class="sep">|</span>
+    <button data-action="sit.d6ac">Sit</button>
+    <button data-action="stand.d6ac">Stand</button>
+    <button data-action="wave.d6ac">Wave</button>
+    <button data-action="bow.d6ac">Bow</button>
+    <button data-action="nod.d6ac">Nod</button>
+    <span class="tricks">
+      <button data-action="shake_hands.d6ac">Shake hands</button>
+      <button data-action="shake_head.d6ac">Shake head</button>
+      <button data-action="stretch.d6ac">Stretch</button>
+      <button data-action="push-up.d6ac">Push-up</button>
+      <button data-action="jump.d6ac">Jump</button>
+      <button data-action="moonwalk.d6ac">Moonwalk</button>
+      <button data-action="lie_down.d6ac">Lie down</button>
+    </span>
+    <button class="more" id="more-toggle">More tricks ▸</button>
+  </div>
 
   <main>
     <div class="card">
@@ -196,6 +269,14 @@
       <h2>AI Analyzer</h2>
       <div class="state"><span id="ana-dot" class="dot"></span><span id="ana-state">idle</span></div>
       <div class="detail" id="ana-detail">—</div>
+    </div>
+    <div class="card">
+      <h2>Dog Battery</h2>
+      <div class="state"><span id="bat-dot" class="dot"></span><span id="bat-state">—</span></div>
+      <div class="detail" id="bat-detail">waiting…</div>
+      <div class="bar" style="margin-top:10px; height:6px; background:var(--border); border-radius:3px; overflow:hidden;">
+        <div id="bat-fill" style="height:100%; width:0%; background:var(--muted); transition: width 0.5s, background 0.5s;"></div>
+      </div>
     </div>
 
     <div class="alert" id="alert">
@@ -275,6 +356,38 @@
       $("alert-meta").textContent = meta || "";
     }
 
+    // --- Command bar ---
+    function sendDogCommand(payload) {
+      client.publish(`${PREFIX}/dog/command`, JSON.stringify({
+        source: "dashboard",
+        timestamp: Date.now() / 1000,
+        ...payload,
+      }));
+      log("dog/command", JSON.stringify(payload));
+    }
+    document.getElementById("controls").addEventListener("click", e => {
+      const btn = e.target.closest("button");
+      if (!btn) return;
+      if (btn.id === "more-toggle") {
+        const ctl = document.getElementById("controls");
+        const expanded = ctl.classList.toggle("expanded");
+        btn.textContent = expanded ? "Fewer tricks ◂" : "More tricks ▸";
+        return;
+      }
+      if (btn.dataset.cmd === "inspect") {
+        sendDogCommand({ type: "inspect", cycle: 0 });
+      } else if (btn.dataset.cmd === "resume") {
+        const payload = JSON.stringify({
+          source: "dashboard",
+          timestamp: Date.now() / 1000,
+        });
+        client.publish(`${PREFIX}/arm/resume`, payload);
+        log("arm/resume", "sent from dashboard");
+      } else if (btn.dataset.action) {
+        sendDogCommand({ type: "action", name: btn.dataset.action });
+      }
+    });
+
     // --- MQTT ---
     const client = mqtt.connect(BROKER, { reconnectPeriod: 2000, keepalive: 30 });
 
@@ -287,6 +400,7 @@
         `${PREFIX}/arm/resume`,
         `${PREFIX}/dog/status`,
         `${PREFIX}/dog/camera`,
+        `${PREFIX}/dog/battery`,
         `${PREFIX}/inspection/result`,
         `${PREFIX}/operator/alert`,
       ]);
@@ -340,6 +454,17 @@
           setState("dog", msg.type, "", JSON.stringify(msg));
         }
         log(sub, msg.type);
+      } else if (sub === "dog/battery") {
+        const pct = Math.max(0, Math.min(100, msg.percent ?? 0));
+        const v = msg.voltage ?? (msg.mv ? msg.mv / 1000 : null);
+        const kind = pct > 50 ? "ok" : pct > 20 ? "warn" : "err";
+        const color = pct > 50 ? "var(--ok)" : pct > 20 ? "var(--warn)" : "var(--err)";
+        $("bat-state").textContent = pct + "%";
+        $("bat-dot").className = "dot " + kind;
+        $("bat-detail").textContent = v != null ? v.toFixed(2) + " V · " + msg.mv + " mV" : "";
+        const fill = $("bat-fill");
+        fill.style.width = pct + "%";
+        fill.style.background = color;
       } else if (sub === "inspection/result") {
         setState("ana", "done", "ok", `${msg.inference_ms?.toFixed?.(0) ?? "?"} ms`);
         setAlert(msg.classification, msg.recommendation,

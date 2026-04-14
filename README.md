@@ -38,6 +38,8 @@ SO-101 Arm (USB) ──► Mac Mini (EMQX + Analyzer) ◄── PuppyPi Dog (WiF
 | `.../arm/resume` | Analyzer / Operator | Resume arm after fault |
 | `.../dog/status` | Dog | Dispatch ack, inspection complete |
 | `.../dog/camera` | Dog | JPEG frame from inspection point |
+| `.../dog/battery` | Dog | Battery voltage / percent, published every `--battery-interval` seconds |
+| `.../dog/command` | Dashboard → Dog | Manual commands: `{"type":"inspect"}` triggers a full dispatch, `{"type":"action","name":"wave.d6ac"}` plays a whitelisted action group |
 | `.../inspection/result` | Analyzer | YOLO classification + confidence |
 | `.../operator/alert` | Analyzer | Human-readable recommendation |
 
@@ -137,6 +139,7 @@ Replace `82df` with the actual container ID (`docker ps`).
 | `--no-walk` | | off | Disable puppy_control velocity, stand/nod/sit only |
 | `--capture-loop` | | off | Training-data mode: stand in place, capture 3 views per Enter press (no walking, no fault subscription) |
 | `--capture-count` | | `0` | Capture-loop: stop after N cycles (0 = until Ctrl+C) |
+| `--battery-interval` | | `10.0` | Seconds between `dog/battery` publishes (0 disables). Reads `/ros_robot_controller/battery` (2S LiPo mV). |
 
 Movement uses Hiwonder's `puppy_control/Velocity` on `/puppy_control/velocity/autogait` (autogait picks Trot). Units: `x` is **cm/s**, `yaw_rate` is **rad/s with CCW positive**. A stand `Pose` is published at startup to arm the gait engine -- tune `--x-shift` if the dog drifts forward or back while walking. The script uses ROS1 rospy (Noetic) -- make sure `/opt/ros/noetic/setup.bash` is sourced before running, and that `usb_cam_node` is already publishing on `/usb_cam/image_raw`.
 
