@@ -147,7 +147,9 @@ Movement uses Hiwonder's `puppy_control/Velocity` on `/puppy_control/velocity/au
 
 Runs on the Mac Mini. Collects camera frames from the dog, classifies when `inspection_complete` arrives (or after a timeout). Runs YOLO v8n on the last frame (3 classes: `empty_bin`, `wrong_item`, `clear`) and publishes one result per inspection to `.../inspection/result` and `.../operator/alert`.
 
-**Requirements:** Python 3, `paho-mqtt`, `opencv-python`, `numpy`, `ultralytics`
+**Requirements:** Python 3, `paho-mqtt`, plus `ultralytics` if using a YOLO model (not needed for `--mock` or `--claude`). `claude` CLI on `PATH` for `--claude` mode.
+
+**Frame storage:** each inspection writes its JPEGs to a fresh `/tmp/hmd-analyzer-<ts>-xxxx/` directory. Classifiers operate on file paths, so nothing is decoded/re-encoded in memory and the frames stay around for debugging. With `--save-images DIR`, each incoming frame is additionally copied into that directory (unlabeled) for training-data collection.
 
 **Run (on Mac Mini):**
 

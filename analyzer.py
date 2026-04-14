@@ -1,16 +1,21 @@
 #!/usr/bin/env python3
-"""AI inspection analyzer - receives dog camera images via MQTT, runs YOLO, publishes results.
+"""AI inspection analyzer - receives dog camera images via MQTT, runs YOLO or Claude.
 
-Runs on the Mac Mini. Collects camera frames from the dog, then classifies on
-inspection_complete (or after a timeout if no status message arrives).
+Runs on the Mac Mini. Each incoming JPEG is written to a per-inspection directory
+under /tmp (so classifiers can operate on file paths, and frames stay around for
+debugging). On inspection_complete (or after a timeout fallback) the collected
+paths are handed to the chosen classifier; the result is published back to MQTT.
+
+If --save-images is set, each received JPEG is also copied into that directory for
+training-data collection.
 """
 import argparse
 import os
 import json
+import shutil
+import tempfile
 import time
 import threading
-import numpy as np
-import cv2
 import paho.mqtt.client as mqtt
 
 # --- CLI + env config ---
@@ -67,10 +72,20 @@ RECOMMENDATIONS = {
     "clear": "Source bin looks normal. Possible transient fault -- safe to resume.",
 }
 
-# Frame collection state
-pending_frames = []
-pending_lock = threading.Lock()
-classify_timer = None
+# --- In-flight inspection state ---
+# Each inspection opens a fresh /tmp/hmd-analyzer-<ts>-xxxx/ directory and streams JPEGs
+# into it as they arrive. classify() works from file paths, not in-memory buffers.
+# All fields are guarded by `_state_lock`.
+_state = {
+    "dir": None,       # str | None -- current inspection's tmp dir
+    "paths": [],       # list[str] -- frames saved so far, in arrival order
+    "timer": None,     # threading.Timer | None -- fallback "classify even if no status arrives"
+}
+_state_lock = threading.Lock()
+
+
+def _new_inspection_dir():
+    return tempfile.mkdtemp(prefix=f"hmd-analyzer-{int(time.time() * 1000)}-", dir="/tmp")
 
 
 CLAUDE_PROMPT = (
@@ -87,62 +102,50 @@ CLAUDE_PROMPT = (
 )
 
 
-def _classify_claude(frames):
-    """Invoke 'claude -p' with all frames attached. Returns (class, confidence, ms)."""
-    import subprocess, tempfile, shutil, re
+def _classify_claude(paths):
+    """Invoke 'claude -p' with the collected frames attached via @path. Returns (class, confidence, ms)."""
+    import subprocess, re
 
     t0 = time.time()
-    tmpdir = tempfile.mkdtemp(prefix="analyzer_claude_")
+    prompt = CLAUDE_PROMPT + "\nImages:\n" + "\n".join(f"@{p}" for p in paths)
+
     try:
-        paths = []
-        for i, frame in enumerate(frames):
-            p = os.path.join(tmpdir, f"frame_{i}.jpg")
-            cv2.imwrite(p, frame)
-            paths.append(p)
+        result = subprocess.run(
+            ["claude", "-p", prompt],
+            capture_output=True, text=True, timeout=args.claude_timeout,
+        )
+    except subprocess.TimeoutExpired:
+        print(f"claude -p timed out after {args.claude_timeout}s")
+        return "clear", 0.0, (time.time() - t0) * 1000
 
-        prompt = CLAUDE_PROMPT + "\nImages:\n" + "\n".join(f"@{p}" for p in paths)
+    inference_ms = (time.time() - t0) * 1000
 
-        try:
-            result = subprocess.run(
-                ["claude", "-p", prompt],
-                capture_output=True, text=True, timeout=args.claude_timeout,
-            )
-        except subprocess.TimeoutExpired:
-            print(f"claude -p timed out after {args.claude_timeout}s")
-            return "clear", 0.0, (time.time() - t0) * 1000
+    if result.returncode != 0:
+        print(f"claude -p exit {result.returncode}: {result.stderr[:200]}")
+        return "clear", 0.0, inference_ms
 
-        inference_ms = (time.time() - t0) * 1000
+    match = re.search(r"\{.*?\}", result.stdout, re.DOTALL)
+    if not match:
+        print(f"No JSON in claude output: {result.stdout[:200]}")
+        return "clear", 0.0, inference_ms
+    try:
+        parsed = json.loads(match.group(0))
+    except json.JSONDecodeError as e:
+        print(f"JSON parse failed ({e}); raw: {result.stdout[:200]}")
+        return "clear", 0.0, inference_ms
 
-        if result.returncode != 0:
-            print(f"claude -p exit {result.returncode}: {result.stderr[:200]}")
-            return "clear", 0.0, inference_ms
-
-        # Extract the first JSON object from stdout (tolerates leading/trailing prose or fences)
-        match = re.search(r"\{.*?\}", result.stdout, re.DOTALL)
-        if not match:
-            print(f"No JSON in claude output: {result.stdout[:200]}")
-            return "clear", 0.0, inference_ms
-        try:
-            parsed = json.loads(match.group(0))
-        except json.JSONDecodeError as e:
-            print(f"JSON parse failed ({e}); raw: {result.stdout[:200]}")
-            return "clear", 0.0, inference_ms
-
-        cls = parsed.get("classification", "clear")
-        conf = float(parsed.get("confidence", 0.0))
-        reasoning = parsed.get("reasoning", "")
-        if reasoning:
-            print(f"Claude reasoning: {reasoning}")
-        if cls not in RECOMMENDATIONS:
-            print(f"Unknown class '{cls}' from Claude, defaulting to 'clear'")
-            cls = "clear"
-        return cls, conf, inference_ms
-    finally:
-        import shutil
-        shutil.rmtree(tmpdir, ignore_errors=True)
+    cls = parsed.get("classification", "clear")
+    conf = float(parsed.get("confidence", 0.0))
+    reasoning = parsed.get("reasoning", "")
+    if reasoning:
+        print(f"Claude reasoning: {reasoning}")
+    if cls not in RECOMMENDATIONS:
+        print(f"Unknown class '{cls}' from Claude, defaulting to 'clear'")
+        cls = "clear"
+    return cls, conf, inference_ms
 
 
-def classify(frames):
+def classify(paths):
     """Dispatch to mock / Claude / YOLO. Returns (class_name, confidence, inference_ms)."""
     if args.mock:
         import random
@@ -151,42 +154,40 @@ def classify(frames):
         return cls, round(random.uniform(0.85, 0.99), 3), 50.0
 
     if args.claude:
-        return _classify_claude(frames)
+        return _classify_claude(paths)
 
-    # YOLO path -- single-image classifier/detector, use the most recent frame
-    frame = frames[-1]
+    # YOLO accepts a file path directly. Use the most recent frame (single-image classifier).
     t0 = time.time()
-    results = model(frame, device=args.device, verbose=False)
+    results = model(paths[-1], device=args.device, verbose=False)
     inference_ms = (time.time() - t0) * 1000
 
     r = results[0]
-    # Classification model (single-label)
     if hasattr(r, "probs") and r.probs is not None:
         class_id = r.probs.top1
         return r.names[class_id], float(r.probs.top1conf), inference_ms
-    # Detection model -- take highest confidence box
     if r.boxes is not None and len(r.boxes) > 0:
         best = r.boxes.conf.argmax()
         class_id = int(r.boxes.cls[best])
         return r.names[class_id], float(r.boxes.conf[best]), inference_ms
-    # Nothing detected
     return "clear", 0.0, inference_ms
 
 
 def do_classify(client):
-    """Classify the last collected frame and publish results."""
-    global pending_frames, classify_timer
-    with pending_lock:
-        if classify_timer is not None:
-            classify_timer.cancel()
-            classify_timer = None
-        if not pending_frames:
-            return
-        frames = pending_frames
-        pending_frames = []
+    """Snapshot the current inspection's state, then classify + publish."""
+    with _state_lock:
+        if _state["timer"] is not None:
+            _state["timer"].cancel()
+            _state["timer"] = None
+        paths = _state["paths"]
+        tmpdir = _state["dir"]
+        _state["paths"] = []
+        _state["dir"] = None
 
-    print(f"Classifying {len(frames)} frame(s)...")
-    class_name, confidence, inference_ms = classify(frames)
+    if not paths:
+        return
+
+    print(f"Classifying {len(paths)} frame(s) from {tmpdir}")
+    class_name, confidence, inference_ms = classify(paths)
     recommendation = RECOMMENDATIONS.get(class_name, f"Unknown classification: {class_name}")
 
     print(f"Classification: {class_name} ({confidence:.1%}) in {inference_ms:.0f}ms")
@@ -200,7 +201,7 @@ def do_classify(client):
         "confidence": round(confidence, 3),
         "inference_ms": round(inference_ms, 1),
         "recommendation": recommendation,
-        "frames_received": len(frames),
+        "frames_received": len(paths),
         "timestamp": time.time()
     }))
 
@@ -227,14 +228,30 @@ def do_classify(client):
         threading.Thread(target=delayed_resume, daemon=True).start()
 
 
-def reset_timeout(client):
-    """Reset the fallback timer -- if no inspection_complete arrives, classify anyway."""
-    global classify_timer
-    with pending_lock:
-        if classify_timer is not None:
-            classify_timer.cancel()
-        classify_timer = threading.Timer(args.timeout, do_classify, args=[client])
-        classify_timer.start()
+def _arm_timeout(client):
+    """(Re)start the fallback timer -- if inspection_complete never arrives, classify anyway."""
+    with _state_lock:
+        if _state["timer"] is not None:
+            _state["timer"].cancel()
+        _state["timer"] = threading.Timer(args.timeout, do_classify, args=[client])
+        _state["timer"].start()
+
+
+def _store_frame(payload):
+    """Write an incoming JPEG to the current inspection's tmp dir. Returns the path."""
+    with _state_lock:
+        if _state["dir"] is None:
+            _state["dir"] = _new_inspection_dir()
+            print(f"New inspection dir: {_state['dir']}")
+        idx = len(_state["paths"])
+        path = os.path.join(_state["dir"], f"frame_{idx:02d}.jpg")
+    # Write outside the lock -- the path is already reserved by index
+    with open(path, "wb") as f:
+        f.write(payload)
+    with _state_lock:
+        _state["paths"].append(path)
+        count = len(_state["paths"])
+    return path, count
 
 
 def on_connect(client, userdata, flags, rc, properties=None):
@@ -244,30 +261,17 @@ def on_connect(client, userdata, flags, rc, properties=None):
 
 
 def on_message(client, userdata, msg):
-    global pending_frames
-
     if msg.topic == DOG_CAMERA_TOPIC:
-        # Decode and collect frame
-        img_array = np.frombuffer(msg.payload, dtype=np.uint8)
-        frame = cv2.imdecode(img_array, cv2.IMREAD_COLOR)
-        if frame is None:
-            print("ERROR: failed to decode image")
-            return
+        path, count = _store_frame(msg.payload)
+        print(f"Frame {count} ({len(msg.payload)} bytes) -> {path}")
 
-        with pending_lock:
-            pending_frames.append(frame)
-            count = len(pending_frames)
-        print(f"Collected frame {count} ({len(msg.payload)} bytes)")
-
-        # Save if requested (for YOLO training data)
         if args.save_images:
             os.makedirs(args.save_images, exist_ok=True)
-            filename = os.path.join(args.save_images, f"{int(time.time() * 1000)}.jpg")
-            cv2.imwrite(filename, frame)
-            print(f"Saved: {filename}")
+            target = os.path.join(args.save_images, f"{int(time.time() * 1000)}.jpg")
+            shutil.copyfile(path, target)
+            print(f"  copied to training set: {target}")
 
-        # Start/reset fallback timeout
-        reset_timeout(client)
+        _arm_timeout(client)
         return
 
     if msg.topic == DOG_STATUS_TOPIC:
@@ -277,8 +281,6 @@ def on_message(client, userdata, msg):
             return
         status_type = status.get("type")
         print(f"Dog status: {status_type}")
-
-        # Classify when dog signals inspection is done
         if status_type == "inspection_complete":
             do_classify(client)
         return
