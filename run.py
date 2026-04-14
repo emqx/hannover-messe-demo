@@ -17,7 +17,7 @@ parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "broker.em
                     help="MQTT broker address")
 parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"),
                     help="MQTT topic prefix")
-parser.add_argument("--dataset", default=os.environ.get("DATASET_PATH", str(Path.home() / ".cache/huggingface/lerobot/Xbox6149/demo3")),
+parser.add_argument("--dataset", default=os.environ.get("DATASET_PATH", str(Path.home() / ".cache/huggingface/lerobot/Xbox6149/demo4")),
                     help="Path to the dataset directory")
 parser.add_argument("--episode", type=int, default=int(os.environ.get("EPISODE", "0")),
                     help="Episode number to replay")
@@ -27,7 +27,7 @@ parser.add_argument("--gripper-threshold", type=float, default=float(os.environ.
                     help="Gripper position below this = failed pick")
 parser.add_argument("--start-step", type=int, default=int(os.environ.get("START_STEP", "0")),
                     help="First step to replay")
-parser.add_argument("--end-step", type=int, default=int(os.environ.get("END_STEP", "345")),
+parser.add_argument("--end-step", type=int, default=int(os.environ.get("END_STEP", "390")),
                     help="Last step to replay")
 parser.add_argument("--debug", action="store_true", default=os.environ.get("DEBUG", "").lower() in ("1", "true", "yes"),
                     help="Dry run: print gripper values at every step, then exit")

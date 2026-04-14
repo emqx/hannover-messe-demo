@@ -8,8 +8,8 @@ arm the gait engine. Action groups handle stand/sit/nod postures.
 Camera frames are pulled from /usb_cam/image_raw (already published by usb_cam_node)
 to avoid fighting the existing ROS camera driver for /dev/video0.
 
-Sequence: stand → walk → turn right → 3 photos (direct, bow, sit) → stand → turn right →
-walk forward back to station → turn 180° to original orientation → sit.
+Sequence: stand → walk → turn right → 3 photos (look right, direct, look left, all standing) →
+turn right → walk forward back to station → turn 180° to original orientation → sit.
 """
 import argparse
 import math
@@ -30,11 +30,15 @@ parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "em
 parser.add_argument("--image-topic", default=os.environ.get("IMAGE_TOPIC", "/usb_cam/image_raw"),
                     help="ROS image topic to subscribe to (default: /usb_cam/image_raw)")
 parser.add_argument("--no-camera", action="store_true",
-                    help="Skip camera capture (nod-only inspection)")
-parser.add_argument("--bow-pitch", type=float, default=-20.0,
-                    help="Pitch angle in degrees for the bow view (negative = head down, default: -20)")
-parser.add_argument("--bow-height", type=float, default=-9.0,
-                    help="Body height in cm while bowing (default: -9)")
+                    help="Skip camera capture (pose-only inspection)")
+parser.add_argument("--look-turn-duration", type=float, default=0.5,
+                    help="Seconds to turn at --turn-speed for each look view (right and left). "
+                         "Hiwonder's Pose.yaw is a no-op (rejected by their validator), so we use "
+                         "the gait yaw_rate for a small in-place rotation. Default: 0.5s")
+parser.add_argument("--inspection-pitch", type=float, default=-15.0,
+                    help="Pitch angle in degrees held across all 3 look views so the camera aims "
+                         "at the bin instead of the wall (negative = head down). Reset to 0 after "
+                         "the inspection. Default: -15. Set to 0 to disable.")
 parser.add_argument("--walk-speed", type=float, default=8.0,
                     help="Forward walk speed in cm/s (Hiwonder Velocity.x, default: 8.0)")
 parser.add_argument("--walk-duration", type=float, default=2.5,
@@ -56,6 +60,12 @@ parser.add_argument("--x-shift", type=float, default=-0.5,
                     help="Stand pose x_shift in cm (balance trim, default: -0.5)")
 parser.add_argument("--no-walk", action="store_true",
                     help="Disable puppy_control walking (stand/nod/sit only)")
+parser.add_argument("--capture-loop", action="store_true",
+                    help="Training-data mode: stand in place and repeat the 3-view inspection on "
+                         "each Enter press. No MQTT fault subscription, no walking. Publishes frames "
+                         "to dog/camera so analyzer --save-images can collect them.")
+parser.add_argument("--capture-count", type=int, default=0,
+                    help="Capture-loop: stop after N cycles (0 = loop until Ctrl+C)")
 args = parser.parse_args()
 
 FAULT_TOPIC = f"{args.topic_prefix}/arm/fault"
@@ -180,7 +190,10 @@ def reset_to_sit(settle=0.8):
 
 
 def publish_pose(pitch_deg=0.0, height=None, x_shift=None, run_time=500, settle=0.8):
-    """Publish a Pose and sleep long enough for the motion to complete."""
+    """Publish a Pose and sleep long enough for the motion to complete.
+
+    Note: Hiwonder's PoseFun rejects messages with non-zero yaw, so we never set it.
+    """
     if _pose_pub is None:
         return
     _pose_pub.publish(
@@ -227,8 +240,95 @@ def capture_frames(num_frames, interval=0.5, timeout=3.0):
     return frames
 
 
+def do_inspection(client, cycle):
+    """Capture right / direct / left views, publish frames + inspection_complete.
+
+    Hiwonder's Pose.yaw field is rejected by puppy_control's validator, so we use the gait
+    yaw_rate via send_velocity for a small real turn at each view. The four micro-turns net
+    out to zero rotation so the dog ends facing the same direction it started.
+
+    Returns the dog at neutral facing so the caller can walk away or loop.
+    """
+    frames = []
+    if not args.no_camera:
+        print(f"Capturing 3 photos from {args.image_topic}...")
+        dur = args.look_turn_duration
+        rate = args.turn_speed
+        pitch = args.inspection_pitch
+        can_turn = _vel_pub is not None
+        if not can_turn:
+            print("  WARNING: --no-walk is set, look turns disabled -- 3 photos will be identical")
+
+        # Aim the camera at the bin before any captures
+        if pitch != 0:
+            print(f"  aiming camera down (pitch {pitch}°)")
+            publish_pose(pitch_deg=pitch)
+
+        print(f"  [1/3] looking right (turn -{rate} rad/s for {dur}s)")
+        if can_turn: send_velocity(0, -rate, dur)
+        f = capture_one()
+        if f: frames.append(f)
+
+        print(f"  [2/3] direct view (returning to center)")
+        if can_turn: send_velocity(0, +rate, dur)
+        f = capture_one()
+        if f: frames.append(f)
+
+        print(f"  [3/3] looking left (turn +{rate} rad/s for {dur}s)")
+        if can_turn: send_velocity(0, +rate, dur)
+        f = capture_one()
+        if f: frames.append(f)
+
+        # Return to original facing so net rotation across the cycle is zero
+        if can_turn: send_velocity(0, -rate, dur)
+
+        # Level the body again before any walking / next cycle
+        if pitch != 0:
+            publish_pose()
+
+        for i, jpeg in enumerate(frames):
+            client.publish(DOG_CAMERA_TOPIC, jpeg, qos=0)
+            print(f"  published photo {i+1}/{len(frames)} ({len(jpeg)} bytes)")
+        if not frames:
+            print("Camera capture failed, continuing without images")
+
+    client.publish(DOG_STATUS_TOPIC, json.dumps({
+        "source": "puppypi",
+        "type": "inspection_complete",
+        "num_photos": len(frames),
+        "cycle": cycle,
+        "timestamp": time.time()
+    }))
+    return frames
+
+
+def capture_loop(client):
+    """Training-data collection mode: dog stays put, user stages bin between presses."""
+    print("")
+    print("=== Capture-loop mode (training data collection) ===")
+    print("Position the dog at the inspection point, facing the bin.")
+    print("Stage the bin scene, then press Enter to capture. Ctrl+C to quit.")
+    print("")
+
+    # Bring the dog to a neutral stand before the first cycle
+    runActionGroup("stand.d6ac", wait=True)
+    time.sleep(0.5)
+    publish_pose()
+
+    cycle = 0
+    while args.capture_count == 0 or cycle < args.capture_count:
+        cycle += 1
+        try:
+            input(f"[cycle {cycle}] stage scene, press Enter to capture > ")
+        except EOFError:
+            break
+        do_inspection(client, cycle)
+
+
 def on_connect(client, userdata, flags, rc, properties=None):
     print(f"Connected to MQTT broker (rc={rc})")
+    if args.capture_loop:
+        return
     client.subscribe(FAULT_TOPIC)
     client.subscribe(TELEMETRY_TOPIC)
     print(f"Subscribed on {FAULT_TOPIC} and {TELEMETRY_TOPIC}")
@@ -276,49 +376,8 @@ def respond(client, fault):
     else:
         print("Walking disabled -- nodding in place at station")
 
-    # Three-angle inspection: direct, bow (head down into bin), sit (looking up at arm)
-    frames = []
-    if not args.no_camera:
-        print(f"Capturing 3 inspection photo(s) from {args.image_topic}...")
-
-        print("  [1/3] direct view")
-        f = capture_one()
-        if f: frames.append(f)
-
-        print(f"  [2/3] bowing (pitch {args.bow_pitch}°, height {args.bow_height}cm)")
-        publish_pose(pitch_deg=args.bow_pitch, height=args.bow_height, x_shift=-0.1)
-        f = capture_one()
-        if f: frames.append(f)
-
-        # Return to neutral stand before sit transition
-        publish_pose()
-
-        print("  [3/3] sit, looking up")
-        runActionGroup("sit.d6ac", wait=True)
-        time.sleep(0.6)
-        f = capture_one()
-        if f: frames.append(f)
-
-        # Stand back up and re-arm the stand pose so the gait engine is happy for walking
-        runActionGroup("stand.d6ac", wait=True)
-        time.sleep(0.5)
-        publish_pose()
-
-        for i, jpeg in enumerate(frames):
-            client.publish(DOG_CAMERA_TOPIC, jpeg, qos=0)
-            print(f"  published photo {i+1}/{len(frames)} ({len(jpeg)} bytes)")
-        if not frames:
-            print("Camera capture failed, continuing without images")
-
-    # Publish inspection complete (diagnosis comes from analyzer)
-    client.publish(DOG_STATUS_TOPIC, json.dumps({
-        "source": "puppypi",
-        "type": "inspection_complete",
-        "num_photos": len(frames),
-        "cycle": fault.get("cycle"),
-        "timestamp": time.time()
-    }))
-    print("Inspection complete, status published")
+    frames = do_inspection(client, fault.get("cycle"))
+    print(f"Inspection complete, status published ({len(frames)} photo(s))")
 
     if _vel_pub is not None:
         # Currently facing the arm (90° right of start). Station is behind-left.
@@ -347,7 +406,19 @@ def main():
     client.on_message = on_message
     client.connect(args.broker, 1883)
 
-    # Get the puppy to a known, clean sitting position before the first fault arrives
+    if args.capture_loop:
+        # Training-data mode: run the MQTT loop in the background so publishes flush while
+        # we block on input() in the main thread.
+        client.loop_start()
+        try:
+            capture_loop(client)
+        except KeyboardInterrupt:
+            print("\nCapture loop interrupted")
+        finally:
+            client.loop_stop()
+        return
+
+    # Production fault-response mode
     print("Resetting to sitting position at station...")
     reset_to_sit()
 

@@ -29,6 +29,12 @@ parser.add_argument("--resume-delay", type=float, default=5.0,
                     help="Seconds to wait before auto-resume (gives audience time to read)")
 parser.add_argument("--mock", action="store_true",
                     help="Mock classification without YOLO (for pipeline testing)")
+parser.add_argument("--claude", action="store_true",
+                    help="Classify with the 'claude -p' CLI instead of YOLO. Sends all received "
+                         "frames to Claude with a structured prompt and parses the JSON reply. "
+                         "No model training required -- useful while the setup is still in flux.")
+parser.add_argument("--claude-timeout", type=float, default=60.0,
+                    help="Seconds to wait for 'claude -p' to return before giving up")
 parser.add_argument("--save-images", default=None,
                     help="Directory to save received images (for collecting training data)")
 parser.add_argument("--timeout", type=float, default=5.0,
@@ -41,12 +47,19 @@ RESULT_TOPIC = f"{args.topic_prefix}/inspection/result"
 OPERATOR_TOPIC = f"{args.topic_prefix}/operator/alert"
 RESUME_TOPIC = f"{args.topic_prefix}/arm/resume"
 
-# Load YOLO model (skip in mock mode)
+# Load YOLO model (skip in mock/claude modes)
 model = None
-if not args.mock:
+if not args.mock and not args.claude:
     from ultralytics import YOLO
     model = YOLO(args.model)
     print(f"Loaded YOLO model: {args.model} (device: {args.device})")
+
+if args.claude:
+    # Verify the CLI is on PATH upfront so we fail early rather than per-inspection
+    import shutil as _shutil
+    if _shutil.which("claude") is None:
+        raise SystemExit("ERROR: --claude given but 'claude' CLI not found on PATH")
+    print("Using 'claude -p' for classification (no local model loaded)")
 
 RECOMMENDATIONS = {
     "empty_bin": "Source bin is empty. Refill required before resuming production.",
@@ -60,14 +73,88 @@ pending_lock = threading.Lock()
 classify_timer = None
 
 
-def classify(frame):
-    """Run YOLO on a frame. Returns (class_name, confidence, inference_ms)."""
+CLAUDE_PROMPT = (
+    "You are inspecting images from a robot dog's camera. "
+    "The dog is inspecting the SOURCE BIN of a robotic-arm pick-and-place station that just "
+    "failed to pick an item. "
+    "Multiple images may be provided from different angles (looking right / direct / left).\n\n"
+    "Classify the source bin into exactly ONE of:\n"
+    "  - 'empty_bin': the bin is empty, or has too few items for the gripper to grab\n"
+    "  - 'wrong_item': the bin contains foreign/incorrect objects (wrong color, trash, tools)\n"
+    "  - 'clear': the bin looks well-stocked with the correct parts (transient fault, safe to resume)\n\n"
+    "Reply with ONLY a single JSON object on one line, no prose, no code fences:\n"
+    '{"classification": "empty_bin|wrong_item|clear", "confidence": 0.0-1.0, "reasoning": "one short sentence"}\n'
+)
+
+
+def _classify_claude(frames):
+    """Invoke 'claude -p' with all frames attached. Returns (class, confidence, ms)."""
+    import subprocess, tempfile, shutil, re
+
+    t0 = time.time()
+    tmpdir = tempfile.mkdtemp(prefix="analyzer_claude_")
+    try:
+        paths = []
+        for i, frame in enumerate(frames):
+            p = os.path.join(tmpdir, f"frame_{i}.jpg")
+            cv2.imwrite(p, frame)
+            paths.append(p)
+
+        prompt = CLAUDE_PROMPT + "\nImages:\n" + "\n".join(f"@{p}" for p in paths)
+
+        try:
+            result = subprocess.run(
+                ["claude", "-p", prompt],
+                capture_output=True, text=True, timeout=args.claude_timeout,
+            )
+        except subprocess.TimeoutExpired:
+            print(f"claude -p timed out after {args.claude_timeout}s")
+            return "clear", 0.0, (time.time() - t0) * 1000
+
+        inference_ms = (time.time() - t0) * 1000
+
+        if result.returncode != 0:
+            print(f"claude -p exit {result.returncode}: {result.stderr[:200]}")
+            return "clear", 0.0, inference_ms
+
+        # Extract the first JSON object from stdout (tolerates leading/trailing prose or fences)
+        match = re.search(r"\{.*?\}", result.stdout, re.DOTALL)
+        if not match:
+            print(f"No JSON in claude output: {result.stdout[:200]}")
+            return "clear", 0.0, inference_ms
+        try:
+            parsed = json.loads(match.group(0))
+        except json.JSONDecodeError as e:
+            print(f"JSON parse failed ({e}); raw: {result.stdout[:200]}")
+            return "clear", 0.0, inference_ms
+
+        cls = parsed.get("classification", "clear")
+        conf = float(parsed.get("confidence", 0.0))
+        reasoning = parsed.get("reasoning", "")
+        if reasoning:
+            print(f"Claude reasoning: {reasoning}")
+        if cls not in RECOMMENDATIONS:
+            print(f"Unknown class '{cls}' from Claude, defaulting to 'clear'")
+            cls = "clear"
+        return cls, conf, inference_ms
+    finally:
+        import shutil
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
+def classify(frames):
+    """Dispatch to mock / Claude / YOLO. Returns (class_name, confidence, inference_ms)."""
     if args.mock:
         import random
         time.sleep(0.05)
         cls = random.choice(["empty_bin", "wrong_item", "clear"])
         return cls, round(random.uniform(0.85, 0.99), 3), 50.0
 
+    if args.claude:
+        return _classify_claude(frames)
+
+    # YOLO path -- single-image classifier/detector, use the most recent frame
+    frame = frames[-1]
     t0 = time.time()
     results = model(frame, device=args.device, verbose=False)
     inference_ms = (time.time() - t0) * 1000
@@ -98,10 +185,8 @@ def do_classify(client):
         frames = pending_frames
         pending_frames = []
 
-    frame = frames[-1]  # use last (most recent) frame
-    print(f"Classifying (best of {len(frames)} frame(s))...")
-
-    class_name, confidence, inference_ms = classify(frame)
+    print(f"Classifying {len(frames)} frame(s)...")
+    class_name, confidence, inference_ms = classify(frames)
     recommendation = RECOMMENDATIONS.get(class_name, f"Unknown classification: {class_name}")
 
     print(f"Classification: {class_name} ({confidence:.1%}) in {inference_ms:.0f}ms")
@@ -205,7 +290,12 @@ def main():
     client.on_message = on_message
     client.connect(args.broker, 1883)
 
-    mode = "MOCK" if args.mock else args.model
+    if args.mock:
+        mode = "MOCK"
+    elif args.claude:
+        mode = "CLAUDE CLI"
+    else:
+        mode = args.model
     print(f"Analyzer running ({mode}), waiting for dog camera images...")
     client.loop_forever()
 

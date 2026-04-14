@@ -96,10 +96,10 @@ Subscribes to the arm fault topic. On fault, the dog:
 1. Stands up
 2. Walks forward (~one body length via `puppy_control/Velocity`)
 3. Turns right 90° to face the source bin
-4. Captures three photos at distinct viewpoints:
-   - direct (standing, straight ahead)
-   - bowing (pitch down, head over the bin)
-   - sitting (lower angle, looking up at the arm)
+4. Captures three photos at distinct viewpoints (all standing, body yaw only):
+   - looking right
+   - direct (straight ahead)
+   - looking left
 5. Stands back up, turns right another 90° to face the station
 6. Walks forward back to the station
 7. Turns 180° to restore the original orientation, then sits down
@@ -124,8 +124,8 @@ Replace `82df` with the actual container ID (`docker ps`).
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
 | `--image-topic` | `IMAGE_TOPIC` | `/usb_cam/image_raw` | ROS image topic to pull frames from |
 | `--no-camera` | | off | Skip camera, pose-only inspection |
-| `--bow-pitch` | | `-20.0` | Pitch angle (deg) for the bow view — negative = head down |
-| `--bow-height` | | `-9.0` | Body height in cm while bowing |
+| `--look-turn-duration` | | `0.5` | Seconds to spin the body (at `--turn-speed`) for each look view. Hiwonder's `Pose.yaw` is a no-op, so we use the gait yaw_rate for a real micro-turn. |
+| `--inspection-pitch` | | `-15.0` | Pitch held across all 3 look views so the camera aims at the bin (neg = head down). Reset to 0 after. `0` disables. |
 | `--walk-speed` | | `8.0` | Forward walk speed in **cm/s** (Hiwonder Velocity.x) |
 | `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length at 8 cm/s) |
 | `--turn-speed` | | `0.5` | Turn speed in rad/s (CCW positive; right turn uses `-speed`) |
@@ -135,6 +135,8 @@ Replace `82df` with the actual container ID (`docker ps`).
 | `--stand-height` | | `-10.0` | Stand pose height in cm (Hiwonder: negative) |
 | `--x-shift` | | `-0.5` | Stand pose x_shift in cm (balance trim) |
 | `--no-walk` | | off | Disable puppy_control velocity, stand/nod/sit only |
+| `--capture-loop` | | off | Training-data mode: stand in place, capture 3 views per Enter press (no walking, no fault subscription) |
+| `--capture-count` | | `0` | Capture-loop: stop after N cycles (0 = until Ctrl+C) |
 
 Movement uses Hiwonder's `puppy_control/Velocity` on `/puppy_control/velocity/autogait` (autogait picks Trot). Units: `x` is **cm/s**, `yaw_rate` is **rad/s with CCW positive**. A stand `Pose` is published at startup to arm the gait engine -- tune `--x-shift` if the dog drifts forward or back while walking. The script uses ROS1 rospy (Noetic) -- make sure `/opt/ros/noetic/setup.bash` is sourced before running, and that `usb_cam_node` is already publishing on `/usb_cam/image_raw`.
 
@@ -160,6 +162,8 @@ python analyzer.py
 | `--auto-resume` | | off | Auto-publish `.../arm/resume` after classification |
 | `--resume-delay` | | `5.0` | Seconds to wait before auto-resume |
 | `--mock` | | off | Random classification without YOLO (pipeline testing) |
+| `--claude` | | off | Classify via `claude -p` CLI (no local model needed, sends all 3 frames per inspection) |
+| `--claude-timeout` | | `60.0` | Seconds to wait for `claude -p` to return |
 | `--save-images` | | off | Save received JPEGs to directory (training data collection) |
 
 **Testing the pipeline without a trained model:**
@@ -168,11 +172,132 @@ python analyzer.py
 python analyzer.py --mock --auto-resume
 ```
 
-**Collecting training data** -- run the demo loop with `--save-images`, then label the saved JPEGs:
+**Classifying with Claude (no model training required):**
 
 ```bash
-python analyzer.py --mock --save-images ./training-data --auto-resume
+python analyzer.py --claude --auto-resume
 ```
+
+Sends all three camera views per inspection to `claude -p` with a structured prompt and parses the JSON reply (`{"classification": ..., "confidence": ..., "reasoning": ...}`). Slower than YOLO (~a few seconds per call) but no model to train and it can reason across all three views at once. Requires the `claude` CLI on `PATH`.
+
+## Collecting a Training Dataset
+
+The fastest way to gather classifier training data is to put the dog in `--capture-loop` mode (no walking, no fault subscription) and let it shoot the 3-view inspection on demand. The analyzer's `--save-images` writes every JPEG it receives to disk.
+
+### 1. Stage three physical scenarios
+
+Pick the three classes you want to discriminate. The defaults baked into `analyzer.py` are:
+
+- **`empty_bin`** -- bin is empty (or contains too few items for the gripper to grab)
+- **`wrong_item`** -- bin contains foreign objects (wrong color/shape, trash, tools)
+- **`clear`** -- bin is well-stocked with the correct parts (used when the arm faults transiently on a good bin)
+
+Position the dog at its inspection point, facing the bin, the same way it ends up after the production walk + turn. This keeps the training distribution aligned with runtime input.
+
+### 2. Start the analyzer in collection mode (Mac Mini)
+
+One folder per class. Stop and restart between classes so each class lands in its own directory:
+
+```bash
+python analyzer.py \
+  --broker broker.emqx.io \
+  --topic-prefix emqx/hannover/demo \
+  --mock \
+  --save-images ./training-data/empty_bin
+```
+
+`--mock` skips YOLO (you don't have a model yet). Each received frame is written as `./training-data/<class>/<timestamp>.jpg`.
+
+### 3. Start the dog in capture-loop mode (Pi container)
+
+```bash
+docker exec -it 82df bash -c "source /opt/ros/noetic/setup.bash && \
+  source /home/ubuntu/puppypi/devel/setup.bash && \
+  cd /home/ubuntu/software/puppypi_control && \
+  python3 puppy_responder.py \
+    --broker broker.emqx.io \
+    --topic-prefix emqx/hannover/demo \
+    --capture-loop"
+```
+
+Each Enter press makes the dog perform the full 3-view inspection (direct, bow, sit) and publish 3 JPEGs to `dog/camera`. The analyzer's `--save-images` saves them automatically. Use `--capture-count 20` to auto-stop after 20 cycles.
+
+### 4. Cycle through the scenarios
+
+Per scenario, aim for **~20 cycles = ~60 photos per class** (the 3 distinct dog poses give natural variation per cycle):
+
+1. Stage the bin for the current class.
+2. Press Enter on the Pi terminal -- 3 frames published.
+3. Re-stage with slight variations (move items around, change lighting) -- press Enter again.
+4. After ~20 cycles, Ctrl+C the analyzer, restart it pointing at the next class folder, then move on to the next bin scenario.
+
+For the **`clear`** class the arm normally won't fault on a healthy bin -- since you're using `--capture-loop` you don't need a fault to trigger anything; just stage a clean, full bin and capture as usual.
+
+### 5. Cull and reorganize for YOLO classification training
+
+YOLOv8 classification expects `train/<class>/*.jpg` and `val/<class>/*.jpg`:
+
+```bash
+cd training-data
+python - <<'EOF'
+import os, glob, random, shutil
+random.seed(0)
+for cls in ["empty_bin", "wrong_item", "clear"]:
+    files = sorted(glob.glob(f"{cls}/*.jpg"))
+    random.shuffle(files)
+    split = int(len(files) * 0.8)
+    for d in ("train", "val"):
+        os.makedirs(f"dataset/{d}/{cls}", exist_ok=True)
+    for f in files[:split]:
+        shutil.copy(f, f"dataset/train/{cls}/")
+    for f in files[split:]:
+        shutil.copy(f, f"dataset/val/{cls}/")
+EOF
+```
+
+Skim each folder first and delete blurry, occluded, or ambiguous frames before splitting.
+
+### 6. Train
+
+```bash
+pip install ultralytics
+yolo classify train data=./dataset model=yolov8n-cls.pt epochs=50 imgsz=224
+```
+
+Best weights land at `runs/classify/train*/weights/best.pt`.
+
+### 7. Deploy
+
+```bash
+cp runs/classify/train/weights/best.pt ./hannover-best.pt
+python analyzer.py --broker broker.emqx.io --topic-prefix emqx/hannover/demo \
+  --model hannover-best.pt --auto-resume
+```
+
+Drop `--mock`. If a class is consistently misclassified, repeat the capture loop for that scenario and retrain.
+
+### `dashboard.html` -- Live Operator Dashboard
+
+Single-file HTML page. Open it in a browser to see component status, the last three photos the dog published, and the operator recommendation in real time. No backend -- it connects directly to the MQTT broker over WebSockets.
+
+```bash
+open dashboard.html
+# or
+python3 -m http.server 8000   # then visit http://localhost:8000/dashboard.html
+```
+
+The broker and topic prefix can be overridden via query string:
+
+```
+dashboard.html?broker=wss://broker.emqx.io:8084/mqtt&prefix=emqx/hannover/demo
+```
+
+What it shows:
+- Connection status (top right) with the active topic prefix.
+- Three status cards (Arm / Dog / Analyzer) with a colored dot: green idle, yellow in-progress, red fault.
+- Operator recommendation banner, colored by classification (`empty_bin` red, `wrong_item` yellow, `clear` green).
+- Three live photo slots (right / direct / left), reset on each `dog/status: dispatch_started`.
+- Rolling event log (last 40 messages).
 
 ## Demo Flow
 

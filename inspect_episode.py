@@ -7,7 +7,7 @@ import numpy as np
 from pathlib import Path
 
 parser = argparse.ArgumentParser(description="Inspect episode movement to find start/end trim points")
-parser.add_argument("--dataset", default=os.environ.get("DATASET_PATH", str(Path.home() / ".cache/huggingface/lerobot/Xbox6149/demo3")),
+parser.add_argument("--dataset", default=os.environ.get("DATASET_PATH", str(Path.home() / ".cache/huggingface/lerobot/Xbox6149/demo4")),
                     help="Path to the dataset directory")
 parser.add_argument("--episode", type=int, default=int(os.environ.get("EPISODE", "0")),
                     help="Episode number to inspect")
