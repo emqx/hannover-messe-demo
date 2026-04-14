@@ -94,16 +94,19 @@ python inspect_episode.py --dataset /path/to/dataset --episode 2 --window 60
 Subscribes to the arm fault topic. On fault, the dog:
 
 1. Stands up
-2. Walks forward (~one body length via `cmd_vel`)
-3. Turns right to face the source bin
-4. Captures photos and publishes them to `.../dog/camera`
-5. Nods
-6. Turns left, walks back to station
-7. Sits down
+2. Walks forward (~one body length via `puppy_control/Velocity`)
+3. Turns right 90° to face the source bin
+4. Captures three photos at distinct viewpoints:
+   - direct (standing, straight ahead)
+   - bowing (pitch down, head over the bin)
+   - sitting (lower angle, looking up at the arm)
+5. Stands back up, turns right another 90° to face the station
+6. Walks forward back to the station
+7. Turns 180° to restore the original orientation, then sits down
 
 The actual diagnosis comes from the analyzer on the Mac Mini.
 
-Uses ROS2 `cmd_vel` (Twist) for walking/turning. Falls back to action groups if ROS2 is unavailable.
+Uses ROS1 `puppy_control/Velocity` (Hiwonder) on `/puppy_control/velocity/autogait` for walking and turning. Without the `puppypi` overlay sourced, walking is disabled and the responder only poses/nods in place.
 
 **Run (SSH into Raspberry Pi, copy into the running container, execute):**
 
@@ -120,12 +123,15 @@ Replace `82df` with the actual container ID (`docker ps`).
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
 | `--image-topic` | `IMAGE_TOPIC` | `/usb_cam/image_raw` | ROS image topic to pull frames from |
-| `--no-camera` | | off | Skip camera, nod-only inspection |
-| `--num-photos` | | `3` | Photos to capture at inspection point |
+| `--no-camera` | | off | Skip camera, pose-only inspection |
+| `--bow-pitch` | | `-20.0` | Pitch angle (deg) for the bow view — negative = head down |
+| `--bow-height` | | `-9.0` | Body height in cm while bowing |
 | `--walk-speed` | | `8.0` | Forward walk speed in **cm/s** (Hiwonder Velocity.x) |
 | `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length at 8 cm/s) |
 | `--turn-speed` | | `0.5` | Turn speed in rad/s (CCW positive; right turn uses `-speed`) |
 | `--turn-duration` | | `2.0` | Turn duration in seconds (~90 degrees at 0.5 rad/s; tuned empirically) |
+| `--return-turn-duration` | | `1.76` | Duration of the 90° turn pointing the dog back at the station (shorter to compensate for drift after sit/stand) |
+| `--aboutface-duration` | | `2×return-turn` | Duration of the final 180° turn (defaults to `2 × --return-turn-duration` so both return turns share the same correction) |
 | `--stand-height` | | `-10.0` | Stand pose height in cm (Hiwonder: negative) |
 | `--x-shift` | | `-0.5` | Stand pose x_shift in cm (balance trim) |
 | `--no-walk` | | off | Disable puppy_control velocity, stand/nod/sit only |
