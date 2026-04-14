@@ -119,16 +119,18 @@ Replace `82df` with the actual container ID (`docker ps`).
 |------|---------|---------|-------------|
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
-| `--camera` | `CAMERA_DEVICE` | `0` | Camera device index or path |
+| `--image-topic` | `IMAGE_TOPIC` | `/usb_cam/image_raw` | ROS image topic to pull frames from |
 | `--no-camera` | | off | Skip camera, nod-only inspection |
 | `--num-photos` | | `3` | Photos to capture at inspection point |
-| `--walk-speed` | | `0.10` | Forward walk speed (m/s) |
-| `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length) |
-| `--turn-speed` | | `0.5` | Turn speed (rad/s) |
-| `--turn-duration` | | `3.0` | Turn duration in seconds (~90 degrees) |
-| `--no-walk` | | off | Disable cmd_vel, use action groups only |
+| `--walk-speed` | | `8.0` | Forward walk speed in **cm/s** (Hiwonder Velocity.x) |
+| `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length at 8 cm/s) |
+| `--turn-speed` | | `0.5` | Turn speed in rad/s (CCW positive; right turn uses `-speed`) |
+| `--turn-duration` | | `2.0` | Turn duration in seconds (~90 degrees at 0.5 rad/s; tuned empirically) |
+| `--stand-height` | | `-10.0` | Stand pose height in cm (Hiwonder: negative) |
+| `--x-shift` | | `-0.5` | Stand pose x_shift in cm (balance trim) |
+| `--no-walk` | | off | Disable puppy_control velocity, stand/nod/sit only |
 
-Tune `--walk-*` and `--turn-*` on the actual arena surface. The PuppyPi walks ~0.10-0.12 m/s; a body length is ~25cm, so ~2.5s at default speed.
+Movement uses Hiwonder's `puppy_control/Velocity` on `/puppy_control/velocity/autogait` (autogait picks Trot). Units: `x` is **cm/s**, `yaw_rate` is **rad/s with CCW positive**. A stand `Pose` is published at startup to arm the gait engine -- tune `--x-shift` if the dog drifts forward or back while walking. The script uses ROS1 rospy (Noetic) -- make sure `/opt/ros/noetic/setup.bash` is sourced before running, and that `usb_cam_node` is already publishing on `/usb_cam/image_raw`.
 
 ### `analyzer.py` -- AI Inspection Analyzer
 
