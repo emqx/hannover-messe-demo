@@ -8,8 +8,8 @@ arm the gait engine. Action groups handle stand/sit/nod postures.
 Camera frames are pulled from /usb_cam/image_raw (already published by usb_cam_node)
 to avoid fighting the existing ROS camera driver for /dev/video0.
 
-Sequence: stand → walk → turn right → 3 photos (look right, direct, look left, all standing) →
-turn right → walk forward back to station → turn 180° to original orientation → sit.
+Sequence: stand → walk → turn right → approach → 3 photos (look right, direct, look left) → sit.
+The dog stays at the inspection point after photographing; an operator resets it between cycles.
 """
 import argparse
 import math
@@ -52,13 +52,6 @@ parser.add_argument("--turn-speed", type=float, default=0.5,
                     help="Turn speed in rad/s, counterclockwise positive (default: 0.5)")
 parser.add_argument("--turn-duration", type=float, default=2.0,
                     help="Turn duration in seconds (~90 degrees at 0.5 rad/s, tuned empirically)")
-parser.add_argument("--return-turn-duration", type=float, default=1.76,
-                    help="Duration of the 90° turn that faces the dog back toward the station "
-                         "(shorter than --turn-duration to compensate for drift after the sit/stand cycle)")
-parser.add_argument("--aboutface-duration", type=float, default=None,
-                    help="Duration of the final 180° turn at the station "
-                         "(defaults to 2 × --return-turn-duration so both post-inspection turns share "
-                         "the same bias correction)")
 parser.add_argument("--stand-height", type=float, default=-10.0,
                     help="Stand pose height in cm (Hiwonder convention: negative, default: -10)")
 parser.add_argument("--x-shift", type=float, default=-0.5,
@@ -484,28 +477,9 @@ def respond(client, fault):
     frames = do_inspection(client, fault.get("cycle"))
     print(f"Inspection complete, status published ({len(frames)} photo(s))")
 
-    if _vel_pub is not None:
-        # Back up the same distance we approached so the return turn happens from the
-        # same spot as the first turn -- keeps the walk-back geometry symmetric.
-        if args.approach_duration > 0:
-            print(f"Backing up ({args.approach_duration}s)...")
-            send_velocity(-args.walk_speed, 0, args.approach_duration)
-
-        # Currently facing the arm (90° right of start). Station is behind-left.
-        # Turn right another 90° so we face back toward the station, then walk forward.
-        print(f"Turning to face station ({args.return_turn_duration}s)...")
-        send_velocity(0, -args.turn_speed, args.return_turn_duration)
-
-        print("Walking back to station...")
-        send_velocity(args.walk_speed, 0, args.walk_duration)
-
-        # Now at the station but facing 180° from start. About-face to the original orientation.
-        aboutface = args.aboutface_duration if args.aboutface_duration is not None else args.return_turn_duration * 2
-        print(f"Restoring initial orientation (180° turn, {aboutface}s)...")
-        send_velocity(0, -args.turn_speed, aboutface)
-
-    # Sit down cleanly (go_home first so the legs start from a known stand config)
-    print("Back at station, sitting down")
+    # Stay put at the inspection point. Open-loop dead-reckoning back to the station
+    # accumulated too much drift to be reliable; an operator repositions between cycles.
+    print("Sitting down at inspection point")
     reset_to_sit()
 
     busy = False
