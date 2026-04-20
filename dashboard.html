@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Hannover Messe Demo Dashboard</title>
-  <script src="https://unpkg.com/mqtt@5.3.3/dist/mqtt.min.js"></script>
+  <script src="mqtt.min.js"></script>
   <style>
     :root {
       --bg: #0e1218;
@@ -501,7 +501,7 @@
   <script>
     // --- Settings (localStorage + URL query overrides) ---
     const DEFAULTS = {
-      broker: "wss://broker.emqx.io:8084/mqtt",
+      broker: "ws://192.168.1.112:8083/mqtt",
       prefix: "emqx/hannover/demo",
       username: "",
       password: "",
@@ -653,7 +653,10 @@
       $("conn-dot").className = "dot";
       $("conn-label").textContent = "connecting…";
 
-      const opts = { reconnectPeriod: 2000, keepalive: 30 };
+      // connectTimeout bounds the initial TCP/WebSocket handshake -- without it,
+      // an unreachable broker leaves the page sitting on "connecting..." indefinitely
+      // while the underlying socket slowly times out.
+      const opts = { reconnectPeriod: 2000, connectTimeout: 5000, keepalive: 30 };
       if (settings.username) opts.username = settings.username;
       if (settings.password) opts.password = settings.password;
 
