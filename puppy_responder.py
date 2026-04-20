@@ -35,14 +35,19 @@ parser.add_argument("--look-turn-duration", type=float, default=0.5,
                     help="Seconds to turn at --turn-speed for each look view (right and left). "
                          "Hiwonder's Pose.yaw is a no-op (rejected by their validator), so we use "
                          "the gait yaw_rate for a small in-place rotation. Default: 0.5s")
-parser.add_argument("--inspection-pitch", type=float, default=-15.0,
+parser.add_argument("--inspection-pitch", type=float, default=0.0,
                     help="Pitch angle in degrees held across all 3 look views so the camera aims "
                          "at the bin instead of the wall (negative = head down). Reset to 0 after "
-                         "the inspection. Default: -15. Set to 0 to disable.")
+                         "the inspection. Default: 0 (disabled). Set negative to enable the bow.")
 parser.add_argument("--walk-speed", type=float, default=8.0,
                     help="Forward walk speed in cm/s (Hiwonder Velocity.x, default: 8.0)")
-parser.add_argument("--walk-duration", type=float, default=2.5,
-                    help="Walk forward duration in seconds (default: 2.5 ≈ one body length at 8 cm/s)")
+parser.add_argument("--walk-duration", type=float, default=5.0,
+                    help="Walk forward duration in seconds (default: 5.0 ≈ 40 cm at 8 cm/s)")
+parser.add_argument("--approach-duration", type=float, default=1.0,
+                    help="After turning toward the bin, step forward this many seconds before "
+                         "photographing, then back up the same duration before returning. "
+                         "Keeps the return geometry symmetric. Default: 1.0 (~8 cm at 8 cm/s). "
+                         "Set to 0 to disable.")
 parser.add_argument("--turn-speed", type=float, default=0.5,
                     help="Turn speed in rad/s, counterclockwise positive (default: 0.5)")
 parser.add_argument("--turn-duration", type=float, default=2.0,
@@ -468,6 +473,11 @@ def respond(client, fault):
         # Turn right to face the source bin (right = clockwise = NEGATIVE yaw_rate in Hiwonder)
         print(f"Turning right to face source bin ({args.turn_speed} rad/s for {args.turn_duration}s)...")
         send_velocity(0, -args.turn_speed, args.turn_duration)
+
+        # Step toward the bin before photographing
+        if args.approach_duration > 0:
+            print(f"Approaching bin ({args.walk_speed} cm/s for {args.approach_duration}s)...")
+            send_velocity(args.walk_speed, 0, args.approach_duration)
     else:
         print("Walking disabled -- nodding in place at station")
 
@@ -475,6 +485,12 @@ def respond(client, fault):
     print(f"Inspection complete, status published ({len(frames)} photo(s))")
 
     if _vel_pub is not None:
+        # Back up the same distance we approached so the return turn happens from the
+        # same spot as the first turn -- keeps the walk-back geometry symmetric.
+        if args.approach_duration > 0:
+            print(f"Backing up ({args.approach_duration}s)...")
+            send_velocity(-args.walk_speed, 0, args.approach_duration)
+
         # Currently facing the arm (90° right of start). Station is behind-left.
         # Turn right another 90° so we face back toward the station, then walk forward.
         print(f"Turning to face station ({args.return_turn_duration}s)...")
