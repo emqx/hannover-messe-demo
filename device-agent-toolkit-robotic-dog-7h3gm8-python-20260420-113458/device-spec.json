@@ -1,0 +1,89 @@
+{
+  "name": "Robotic Dog",
+  "description": "A robotic dog that can sit, stand, wave, bow, nod, perform tricks, and report status, battery, and faults.",
+  "telemetry": {
+    "status": {
+      "type": "string",
+      "description": "Current posture or operating status of the robot dog.",
+      "defaultValue": "standing"
+    },
+    "battery_level": {
+      "type": "float",
+      "description": "Remaining battery level as a percentage.",
+      "defaultValue": 86.5
+    },
+    "fault_state": {
+      "type": "string",
+      "description": "Current fault state of the robot dog.",
+      "defaultValue": "normal"
+    }
+  },
+  "commands": {
+    "sit": {
+      "description": "Move the robot dog into a sitting posture.",
+      "parameters": {}
+    },
+    "stand": {
+      "description": "Move the robot dog into a standing posture.",
+      "parameters": {}
+    },
+    "wave": {
+      "description": "Make the robot dog wave.",
+      "parameters": {}
+    },
+    "bow": {
+      "description": "Make the robot dog bow.",
+      "parameters": {}
+    },
+    "nod": {
+      "description": "Make the robot dog nod.",
+      "parameters": {}
+    },
+    "shake_hands": {
+      "description": "Make the robot dog shake hands.",
+      "parameters": {}
+    },
+    "shake_head": {
+      "description": "Make the robot dog shake its head.",
+      "parameters": {}
+    },
+    "stretch": {
+      "description": "Make the robot dog stretch.",
+      "parameters": {}
+    },
+    "push_up": {
+      "description": "Make the robot dog perform a push-up trick.",
+      "parameters": {}
+    },
+    "jump": {
+      "description": "Make the robot dog jump.",
+      "parameters": {}
+    },
+    "moonwalk": {
+      "description": "Make the robot dog perform a moonwalk trick.",
+      "parameters": {}
+    },
+    "lie_down": {
+      "description": "Move the robot dog into a lying-down posture.",
+      "parameters": {}
+    }
+  },
+  "events": {
+    "fault_reported": {
+      "description": "Raised when the robot dog detects or reports a fault.",
+      "eventType": "error",
+      "outputData": {
+        "fault_code": {
+          "type": "string",
+          "description": "Stable fault code.",
+          "required": true
+        },
+        "fault_message": {
+          "type": "string",
+          "description": "Human-readable fault details.",
+          "required": true
+        }
+      }
+    }
+  }
+}

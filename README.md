@@ -54,7 +54,7 @@ Replays a recorded pick-and-place episode on the SO-101 arm in a loop. At a conf
 **Run (on Mac Mini):**
 
 ```bash
-ssh runner@192.168.13.189
+ssh runner@192.168.1.112
 cd ~/lerobot
 conda activate lerobot
 python run.py
@@ -96,17 +96,16 @@ python inspect_episode.py --dataset /path/to/dataset --episode 2 --window 60
 Subscribes to the arm fault topic. On fault, the dog:
 
 1. Stands up
-2. Walks forward (~one body length via `puppy_control/Velocity`)
+2. Walks forward (`--walk-duration` seconds at `--walk-speed` cm/s, ~40 cm default)
 3. Turns right 90° to face the source bin
-4. Captures three photos at distinct viewpoints (all standing, body yaw only):
+4. Steps forward a small `--approach-duration` to get closer to the bin
+5. Captures three photos at distinct viewpoints (all standing, body yaw only):
    - looking right
    - direct (straight ahead)
    - looking left
-5. Stands back up, turns right another 90° to face the station
-6. Walks forward back to the station
-7. Turns 180° to restore the original orientation, then sits down
+6. Sits down at the inspection point
 
-The actual diagnosis comes from the analyzer on the Mac Mini.
+The dog stays at the inspection point; an operator repositions it between cycles. An earlier version walked back to the station autonomously, but open-loop dead-reckoning accumulated too much drift to land on the starting mark reliably. The actual diagnosis comes from the analyzer on the Mac Mini.
 
 Uses ROS1 `puppy_control/Velocity` (Hiwonder) on `/puppy_control/velocity/autogait` for walking and turning. Without the `puppypi` overlay sourced, walking is disabled and the responder only poses/nods in place.
 
@@ -114,11 +113,50 @@ Uses ROS1 `puppy_control/Velocity` (Hiwonder) on `/puppy_control/velocity/autoga
 
 ```bash
 ssh pi@raspberrypi.local
-docker cp puppy_responder.py 82df:/home/ubuntu/software/puppypi_control/puppy_responder.py
-docker exec -it 82df /bin/bash -c "cd /home/ubuntu/software/puppypi_control && python3 puppy_responder.py"
+docker cp puppy_responder.py puppypi:/home/ubuntu/software/puppypi_control/puppy_responder.py
+docker exec -it puppypi /bin/bash -c "cd /home/ubuntu/software/puppypi_control && python3 puppy_responder.py"
 ```
 
-Replace `82df` with the actual container ID (`docker ps`).
+(Container is named `puppypi`; use `docker ps` to confirm.)
+
+**Run headless as a systemd service (survives reboots, auto-restarts on failure):**
+
+The demo-tuned wrapper lives at `/home/ubuntu/software/puppypi_control/run_puppy_responder.sh` inside the container — it sources ROS Noetic + puppypi overlays, unbuffers Python stdout, and execs `puppy_responder.py` with the current demo flags (`--broker 192.168.1.112 --topic-prefix emqx/hannover/demo --turn-duration 1.92 --inspection-pitch 0 --walk-duration 5 --approach-duration 2`). Edit the wrapper to tweak flags, then `sudo systemctl restart puppy-responder`.
+
+Systemd unit on the Pi host (one-time install):
+
+```bash
+ssh pi@raspberrypi.local 'sudo tee /etc/systemd/system/puppy-responder.service >/dev/null <<"EOF"
+[Unit]
+Description=Hannover Messe puppy_responder (MQTT fault-response dog)
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=simple
+Restart=on-failure
+RestartSec=5
+ExecStartPre=/bin/bash -c "until /usr/bin/docker ps --format {{.Names}} | grep -qx puppypi; do sleep 2; done"
+ExecStart=/usr/bin/docker exec puppypi /home/ubuntu/software/puppypi_control/run_puppy_responder.sh
+ExecStop=-/usr/bin/docker exec puppypi pkill -f "python3 puppy_responder.py"
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+EOF
+sudo systemctl daemon-reload && sudo systemctl enable --now puppy-responder'
+```
+
+Day-to-day:
+
+```bash
+ssh pi@raspberrypi.local sudo journalctl -u puppy-responder -f     # follow logs
+ssh pi@raspberrypi.local sudo systemctl restart puppy-responder    # restart
+ssh pi@raspberrypi.local systemctl status puppy-responder          # status
+```
+
+The device-agent toolkit (`robotic-dog-device.service`, see `device-agent-toolkit-robotic-dog-*/README.md`) runs as a separate unit in the same container, talking to a different broker (`tenant-a.localdev.com`). Both can run concurrently — each is its own Python process with its own ROS node name.
 
 | Flag | Env var | Default | Description |
 |------|---------|---------|-------------|
@@ -127,13 +165,12 @@ Replace `82df` with the actual container ID (`docker ps`).
 | `--image-topic` | `IMAGE_TOPIC` | `/usb_cam/image_raw` | ROS image topic to pull frames from |
 | `--no-camera` | | off | Skip camera, pose-only inspection |
 | `--look-turn-duration` | | `0.5` | Seconds to spin the body (at `--turn-speed`) for each look view. Hiwonder's `Pose.yaw` is a no-op, so we use the gait yaw_rate for a real micro-turn. |
-| `--inspection-pitch` | | `-15.0` | Pitch held across all 3 look views so the camera aims at the bin (neg = head down). Reset to 0 after. `0` disables. |
+| `--inspection-pitch` | | `0.0` | Pitch held across all 3 look views (negative = head down / bow). `0` disables the bow; set e.g. `-15` to re-enable. |
 | `--walk-speed` | | `8.0` | Forward walk speed in **cm/s** (Hiwonder Velocity.x) |
-| `--walk-duration` | | `2.5` | Walk duration in seconds (~one body length at 8 cm/s) |
+| `--walk-duration` | | `5.0` | Walk duration in seconds (~40 cm at 8 cm/s) |
+| `--approach-duration` | | `1.0` | After the right turn toward the bin, step forward this many seconds before photographing (~8 cm at 8 cm/s). `0` disables. |
 | `--turn-speed` | | `0.5` | Turn speed in rad/s (CCW positive; right turn uses `-speed`) |
 | `--turn-duration` | | `2.0` | Turn duration in seconds (~90 degrees at 0.5 rad/s; tuned empirically) |
-| `--return-turn-duration` | | `1.76` | Duration of the 90° turn pointing the dog back at the station (shorter to compensate for drift after sit/stand) |
-| `--aboutface-duration` | | `2×return-turn` | Duration of the final 180° turn (defaults to `2 × --return-turn-duration` so both return turns share the same correction) |
 | `--stand-height` | | `-10.0` | Stand pose height in cm (Hiwonder: negative) |
 | `--x-shift` | | `-0.5` | Stand pose x_shift in cm (balance trim) |
 | `--no-walk` | | off | Disable puppy_control velocity, stand/nod/sit only |
@@ -154,7 +191,7 @@ Runs on the Mac Mini. Collects camera frames from the dog, classifies when `insp
 **Run (on Mac Mini):**
 
 ```bash
-ssh runner@192.168.13.189
+ssh runner@192.168.1.112
 python analyzer.py
 ```
 
@@ -308,6 +345,39 @@ What it shows:
 - Three live photo slots (right / direct / left), reset on each `dog/status: dispatch_started`.
 - Rolling event log (last 40 messages).
 
+## Services on the Mac Mini
+
+Three components run as user-level `launchd` agents on the Mac Mini (`runner@192.168.1.112`). They start at login, auto-restart on crash (`KeepAlive`, `ThrottleInterval=10`), and log to `/tmp/hmd-*.log`. The arm agent is marked `ProcessType=Interactive` with `Nice=-5` so macOS schedules it on a performance core — without this, a user LaunchAgent is treated as a background daemon and the 30 FPS servo loop runs noticeably slowly.
+
+| Service | Plist | Command | Log |
+|---------|-------|---------|-----|
+| `com.hmd.arm` | `~/Library/LaunchAgents/com.hmd.arm.plist` | `python run.py --broker 192.168.1.112 --dataset ~/.cache/huggingface/lerobot/Xbox6149/demo5 --episode 0 --gripper-check-step 330 --end-step 540 --fps 30` | `/tmp/hmd-arm.log` |
+| `com.hmd.analyzer` | `~/Library/LaunchAgents/com.hmd.analyzer.plist` | `python analyzer.py --broker 192.168.1.112 --claude` | `/tmp/hmd-analyzer.log` |
+| `com.hmd.dashboard` | `~/Library/LaunchAgents/com.hmd.dashboard.plist` | `python3 -m http.server 8000 --bind 0.0.0.0` | `/tmp/hmd-dashboard.log` |
+
+All three use the `lerobot` conda env Python at `/Users/runner/miniconda3/envs/lerobot/bin/python` (except the dashboard, which only needs system `python3`). The analyzer plist puts `/Users/runner/.local/bin` on `PATH` so the `claude` CLI is findable.
+
+Day-to-day:
+
+```bash
+# Status
+ssh runner@192.168.1.112 'launchctl list | grep hmd'
+
+# Follow a log
+ssh runner@192.168.1.112 'tail -f /tmp/hmd-arm.log'
+
+# Restart one service
+ssh runner@192.168.1.112 'launchctl kickstart -k gui/$(id -u)/com.hmd.arm'
+
+# Stop / start (pick up plist edits)
+ssh runner@192.168.1.112 'launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist'
+ssh runner@192.168.1.112 'launchctl load   ~/Library/LaunchAgents/com.hmd.arm.plist'
+```
+
+Edit the plist, then `unload`+`load` to pick up the change — `launchctl kickstart` only restarts the existing definition.
+
+The dashboard is reachable on the booth LAN at `http://192.168.1.112:8000/dashboard.html`. It connects directly to the MQTT broker over WebSockets (see `dashboard.html` for its settings modal).
+
 ## Demo Flow
 
 1. Arm replays pick-and-place in a loop
@@ -320,3 +390,64 @@ What it shows:
 8. Arm resumes cycling
 
 To resume manually: `mosquitto_pub -h <broker> -t "emqx/hannover/demo/arm/resume" -m "go"`
+
+## Operator Manual
+
+### Daily startup
+
+1. Power on the Mac Mini, GL.iNet travel router, arm, and PuppyPi. The three Mac services and the PuppyPi `puppy-responder.service` start automatically at boot.
+2. Verify the broker: the travel router runs the Mac Mini on `192.168.1.112`; EMQX is started by `homebrew.mxcl.emqx@6` at boot.
+3. Open `http://192.168.1.112:8000/dashboard.html` on the booth laptop. Confirm green dots on Arm, Dog, Analyzer and that the battery card is populated.
+4. Place the PuppyPi on its starting mark, facing the arm.
+
+The arm will begin its pick-and-place loop immediately and publish a fault the first time the bin is empty.
+
+### Between cycles
+
+The dog stays at the inspection point after photographing — it does **not** autonomously return to the station. Pick it up and place it back on the starting mark before the next fault, or press **Inspect** on the dashboard to dispatch it again from wherever it is.
+
+### Resetting the arm manually
+
+If the arm is paused waiting on `arm/resume` and the analyzer didn't auto-resume (it shouldn't — the plist has no `--auto-resume`), click **Resume arm** on the dashboard, or:
+
+```bash
+mosquitto_pub -h 192.168.1.112 -t "emqx/hannover/demo/arm/resume" -m "go"
+```
+
+### If the arm stops moving or moves very slowly
+
+Almost always one of:
+
+- **Gripper (motor ID 6) disconnected.** Symptom in `/tmp/hmd-arm.log`: `Missing motor IDs: - 6`. Re-seat the daisy-chain connector between wrist-roll and gripper on both ends, then `launchctl kickstart -k gui/$(id -u)/com.hmd.arm`.
+- **All motors missing (`{}` in log).** USB cable popped out, or the 12 V supply dropped. Reconnect and restart the arm service.
+- **Service throttled to efficiency cores.** Symptom: arm runs at a crawl, log shows normal cycles just very slow. Confirm the plist still has `<key>ProcessType</key><string>Interactive</string>` and reload; `launchctl print gui/$(id -u)/com.hmd.arm | grep spawn` should say `spawn type = interactive (4)`.
+
+### If the dog won't join the booth WiFi
+
+The PuppyPi's WiFi config lives at `/home/pi/hiwonder-toolbox/wifi_conf.py`:
+
+- `WIFI_MODE = 2` → station mode, uses `WIFI_STA_SSID` / `WIFI_STA_PASSWORD`.
+- `WIFI_MODE = 1` → AP mode, broadcasts `HW-<8-char-CPU-ID>` with password `hiwonder`.
+
+When packing/shipping or moving between venues, switch to AP mode so the dog is always reachable without knowing the next network's SSID in advance:
+
+```bash
+ssh pi@raspberrypi.local "sudo sed -i 's/^WIFI_MODE = 2/WIFI_MODE = 1/' /home/pi/hiwonder-toolbox/wifi_conf.py && sudo reboot"
+```
+
+At the venue, connect a laptop to the dog's AP, SSH in, edit the file back to `WIFI_MODE = 2` with the correct SSID/password, and reboot.
+
+### Shutdown
+
+Services will still be running when you power-cycle; no graceful shutdown is required. If you want to stop everything cleanly:
+
+```bash
+ssh runner@192.168.1.112 '
+  launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist
+  launchctl unload ~/Library/LaunchAgents/com.hmd.analyzer.plist
+  launchctl unload ~/Library/LaunchAgents/com.hmd.dashboard.plist
+'
+ssh pi@raspberrypi.local 'sudo systemctl stop puppy-responder'
+```
+
+Power off the arm's 12 V supply before disconnecting servos, and put the dog on its charger.

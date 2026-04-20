@@ -92,33 +92,100 @@
       border: 1px solid var(--border);
       border-left: 4px solid var(--accent);
       border-radius: 8px;
-      padding: 20px 24px;
+      padding: 10px 16px;
+      display: grid;
+      grid-template-columns: auto 1fr auto;
+      column-gap: 16px;
+      align-items: baseline;
     }
     .alert.empty_bin { border-left-color: var(--err); }
     .alert.wrong_item { border-left-color: var(--warn); }
     .alert.clear { border-left-color: var(--ok); }
     .alert .label {
-      font-size: 11px;
+      font-size: 10px;
       text-transform: uppercase;
       letter-spacing: 0.15em;
       color: var(--muted);
     }
     .alert .class {
-      font-size: 28px;
+      font-size: 15px;
       font-weight: 700;
-      margin: 4px 0 8px 0;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     }
     .alert .msg {
-      font-size: 15px;
+      font-size: 13px;
       color: var(--text);
-      line-height: 1.5;
+      line-height: 1.4;
     }
     .alert .meta {
-      font-size: 12px;
+      font-size: 11px;
       color: var(--muted);
-      margin-top: 8px;
       font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+
+    .arch {
+      grid-column: 1 / -1;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 18px;
+      flex-wrap: wrap;
+    }
+    .arch-node {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 18px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--panel-2);
+      min-width: 100px;
+    }
+    .arch-node svg { width: 34px; height: 34px; color: var(--text); }
+    .arch-node-label {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      color: var(--text);
+    }
+    .arch-link {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      color: var(--muted);
+      font-size: 10px;
+      text-transform: uppercase;
+      letter-spacing: 0.15em;
+    }
+    .arch-link::before {
+      content: "";
+      display: block;
+      width: 48px;
+      height: 1px;
+      background: var(--border);
+    }
+    .arch-broker {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      padding: 10px 22px;
+      border: 1px solid #0b6;
+      border-radius: 8px;
+      background: linear-gradient(180deg, rgba(0,179,115,0.12), rgba(0,179,115,0.04));
+    }
+    .arch-broker svg { width: 38px; height: 38px; display: block; }
+    .arch-broker-text {
+      font-weight: 800;
+      font-size: 14px;
+      letter-spacing: 0.08em;
+      color: #3de0a0;
     }
 
     .photos {
@@ -371,6 +438,26 @@
   </div>
 
   <main>
+    <section class="arch" aria-label="System architecture">
+      <div class="arch-node">
+        <!-- Robotic arm (mdi:robot-industrial-outline) -->
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 19h4.6L2.62 8.64C2.23 8 2 7.29 2 6.5a3.999 3.999 0 0 1 7.87-1H14V3c0-1.1.9-2 2-2v2.59L17.59 2H22v2h-3.59L16 6.41v.18L18.41 9H22v2h-4.41L16 9.41V12a2 2 0 0 1-2-2V7.5H9.87c-.1.39-.26.76-.46 1.1l6 10.4H20a2 2 0 0 1 2 2v1H2v-1c0-1.1.9-2 2-2m3.91-9c-.56.32-1.21.5-1.91.5l4.91 8.5h2.19zM6 4.5a2 2 0 0 0-2 2c0 1.11.89 2 2 2s2-.89 2-2a2 2 0 0 0-2-2"/></svg>
+        <span class="arch-node-label">Robotic Arm</span>
+      </div>
+      <div class="arch-link">MQTT</div>
+      <div class="arch-broker" title="EMQX MQTT broker">
+        <!-- EMQX logo (dashboard-icons / homarr-labs) -->
+        <svg viewBox="40 22 240 277" aria-hidden="true"><g fill="#00B173" fill-rule="evenodd"><path d="M214.8 107.087H112.496v.021c-.142-.006-.282-.021-.425-.021-5.311 0-9.616 4.293-9.616 9.589 0 5.295 4.305 9.588 9.616 9.588.143 0 .283-.015.425-.022v.022H214.8c5.31 0 9.615-4.293 9.615-9.588 0-5.296-4.305-9.59-9.615-9.59m0 91.341H112.496v.02c-.142-.005-.282-.02-.425-.02-5.311 0-9.616 4.293-9.616 9.588s4.305 9.588 9.616 9.588c.143 0 .283-.015.425-.02v.02H214.8c5.31 0 9.615-4.293 9.615-9.588s-4.305-9.588-9.615-9.588m-26.876-36.082c0-5-3.84-9.101-8.739-9.545v-.044h-87.72v.022c-.142-.006-.281-.022-.425-.022-5.31 0-9.615 4.293-9.615 9.59 0 5.295 4.305 9.588 9.615 9.588.144 0 .283-.016.426-.022v.022h87.719v-.045c4.899-.442 8.739-4.544 8.739-9.544"/><path fill-rule="nonzero" d="M280 91.25 160 22 40 91.25v138.5L160 299l120-69.25zM160 42.712l102.049 58.894V219.38L160 278.276 57.939 219.38V101.606z"/></g></svg>
+        <span class="arch-broker-text">EMQX</span>
+      </div>
+      <div class="arch-link">MQTT</div>
+      <div class="arch-node">
+        <!-- Robot dog (mdi:dog-side) -->
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="m19 3l-4 4l3 3l1-1l1 1l2-2l-3-3zM3 7L2 8l3 3v3l-1 1v6h2v-3l2-3h7v6h2V11l-3-3l-1 1H5z"/></svg>
+        <span class="arch-node-label">Robot Dog</span>
+      </div>
+    </section>
+
     <div class="card">
       <h2>Robotic Arm</h2>
       <div class="state"><span id="arm-dot" class="dot"></span><span id="arm-state">idle</span></div>
