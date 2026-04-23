@@ -1,0 +1,218 @@
+{
+  "name": "6-DOF Robotic Arm",
+  "description": "A 6-DOF robotic arm for pick-and-place operations, homing, gripper control, reach and hold motions, trick motions, and continuous pick-and-place cycling.",
+  "telemetry": {
+    "arm_state": {
+      "type": "string",
+      "description": "Current overall arm state.",
+      "defaultValue": "idle"
+    },
+    "cycle_status": {
+      "type": "string",
+      "description": "Current continuous cycle status.",
+      "defaultValue": "idle"
+    },
+    "gripper_position": {
+      "type": "float",
+      "description": "Current gripper opening position as a percentage.",
+      "defaultValue": 100
+    },
+    "motor_temperature": {
+      "type": "float",
+      "description": "Current motor temperature in degrees Celsius.",
+      "defaultValue": 41.8
+    },
+    "motor_current": {
+      "type": "float",
+      "description": "Current motor load current in amperes.",
+      "defaultValue": 1.6
+    },
+    "fault_state": {
+      "type": "string",
+      "description": "Current fault state of the arm.",
+      "defaultValue": "ok"
+    }
+  },
+  "commands": {
+    "pick": {
+      "description": "Pick up an object from a target pose.",
+      "parameters": {
+        "target_pose": {
+          "type": "json",
+          "description": "Target pick pose in the robot workspace, including position and optional orientation.",
+          "required": true
+        }
+      }
+    },
+    "place": {
+      "description": "Place an object at a target pose.",
+      "parameters": {
+        "target_pose": {
+          "type": "json",
+          "description": "Target place pose in the robot workspace, including position and optional orientation.",
+          "required": true
+        }
+      }
+    },
+    "home": {
+      "description": "Move the arm to its home position.",
+      "parameters": {}
+    },
+    "open_gripper": {
+      "description": "Open the gripper.",
+      "parameters": {}
+    },
+    "close_gripper": {
+      "description": "Close the gripper.",
+      "parameters": {}
+    },
+    "reach": {
+      "description": "Move the arm to a target pose without performing a pick or place action.",
+      "parameters": {
+        "target_pose": {
+          "type": "json",
+          "description": "Target reach pose in the robot workspace, including position and optional orientation.",
+          "required": true
+        }
+      }
+    },
+    "hold": {
+      "description": "Hold the current pose for a specified duration.",
+      "parameters": {
+        "duration_sec": {
+          "type": "int",
+          "description": "Hold time in seconds.",
+          "required": true
+        }
+      }
+    },
+    "wave": {
+      "description": "Perform a wave trick motion.",
+      "parameters": {}
+    },
+    "salute": {
+      "description": "Perform a salute trick motion.",
+      "parameters": {}
+    },
+    "bow": {
+      "description": "Perform a bow trick motion.",
+      "parameters": {}
+    },
+    "point": {
+      "description": "Perform a pointing trick motion.",
+      "parameters": {}
+    },
+    "shake_hands": {
+      "description": "Perform a handshake trick motion.",
+      "parameters": {}
+    },
+    "stretch": {
+      "description": "Perform a stretch trick motion.",
+      "parameters": {}
+    },
+    "curl_up": {
+      "description": "Perform a curled-up trick motion.",
+      "parameters": {}
+    },
+    "nod": {
+      "description": "Perform a nodding trick motion.",
+      "parameters": {}
+    },
+    "show_off_flex": {
+      "description": "Perform a show-off flex trick motion.",
+      "parameters": {}
+    },
+    "move_joints": {
+      "description": "Move one or more joints to specified angles over a duration. Use this to perform any motion not covered by a predefined trick. Specify only the joints you want to move; others hold their current position. Joint names: shoulder_pan, shoulder_lift, elbow_flex, wrist_flex, wrist_roll, gripper. Angles in degrees, clamped to +/- 45 degrees from home for safety. Gripper: ~0 closed, ~31 open.",
+      "parameters": {
+        "joints": {
+          "type": "json",
+          "description": "Object mapping joint name to target angle in degrees. Example: {\"shoulder_pan\": 30, \"wrist_roll\": -45}. Partial — list only the joints you want to move.",
+          "required": true
+        },
+        "duration_sec": {
+          "type": "float",
+          "description": "Time over which to interpolate the move, in seconds.",
+          "required": true
+        }
+      }
+    },
+    "play_keyframes": {
+      "description": "Play a sequence of keyframes to compose a custom motion (dance, salsa, custom pose chain, anything novel). Use this when the user requests a motion not covered by a predefined trick. Each keyframe is a partial joints dict + duration. All joints clamped to +/- 45 degrees from home for safety.",
+      "parameters": {
+        "keyframes": {
+          "type": "json",
+          "description": "Array of {\"joints\": {joint_name: degrees, ...}, \"duration_sec\": float}. Example for a sway dance: [{\"joints\": {\"shoulder_pan\": 25}, \"duration_sec\": 0.6}, {\"joints\": {\"shoulder_pan\": -25}, \"duration_sec\": 0.6}, {\"joints\": {\"shoulder_pan\": 0}, \"duration_sec\": 0.4}].",
+          "required": true
+        }
+      }
+    },
+    "start_cycle": {
+      "description": "Start the continuous pick-and-place cycle.",
+      "parameters": {}
+    },
+    "pause_cycle": {
+      "description": "Pause the continuous pick-and-place cycle.",
+      "parameters": {}
+    },
+    "resume_cycle": {
+      "description": "Resume the continuous pick-and-place cycle.",
+      "parameters": {}
+    }
+  },
+  "events": {
+    "cycle_state_changed": {
+      "description": "Emitted when the continuous pick-and-place cycle changes state.",
+      "eventType": "info",
+      "outputData": {
+        "cycle_status": {
+          "type": "string",
+          "description": "New cycle status.",
+          "required": true
+        },
+        "reason": {
+          "type": "string",
+          "description": "Optional reason for the state change.",
+          "required": false
+        }
+      }
+    },
+    "operation_completed": {
+      "description": "Emitted when a motion, pick, place, or trick operation completes.",
+      "eventType": "info",
+      "outputData": {
+        "operation": {
+          "type": "string",
+          "description": "Completed operation name.",
+          "required": true
+        },
+        "result": {
+          "type": "string",
+          "description": "Outcome of the operation.",
+          "required": true
+        },
+        "details": {
+          "type": "json",
+          "description": "Optional structured completion details such as pose, timing, or payload information.",
+          "required": false
+        }
+      }
+    },
+    "fault_detected": {
+      "description": "Emitted when the arm detects a fault condition.",
+      "eventType": "alert",
+      "outputData": {
+        "code": {
+          "type": "string",
+          "description": "Fault code identifier.",
+          "required": true
+        },
+        "message": {
+          "type": "string",
+          "description": "Human-readable fault message.",
+          "required": false
+        }
+      }
+    }
+  }
+}

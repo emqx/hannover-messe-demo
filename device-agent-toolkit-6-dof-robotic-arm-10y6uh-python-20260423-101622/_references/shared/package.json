@@ -1,0 +1,22 @@
+{
+  "name": "@device-agent/shared",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./llm/openai-codex-auth": "./src/llm/openai-codex-auth.ts",
+    "./mqtt-topics": "./src/mqtt-topics.ts",
+    "./product-model-id": "./src/product-model-id.ts",
+    "./runtime-config": "./src/runtime-config.ts",
+    "./workspace-env": "./src/workspace-env.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "zod": "^3.24.2"
+  }
+}

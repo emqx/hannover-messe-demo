@@ -1,0 +1,17 @@
+{
+  "name": "@device-agent/device-sdk",
+  "version": "0.0.1",
+  "type": "module",
+  "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@device-agent/shared": "workspace:*",
+    "mqtt": "^5.3.5"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  }
+}

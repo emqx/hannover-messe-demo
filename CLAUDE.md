@@ -14,9 +14,12 @@ The full architecture, components, and operator manual live in `README.md`. This
 
 User LaunchAgents at `~/Library/LaunchAgents/`:
 
-- `com.hmd.arm.plist` → `run.py` (the arm controller). `ProcessType=Interactive`, `Nice=-5` are required; without them, macOS schedules the user agent as a background daemon and the 60 FPS servo loop crawls.
+- `com.hmd.arm-bus.plist` → `arm_bus.py` (owns the SO-101 USB; MQTT harness). **This is the only service that touches the servo bus.** `ProcessType=Interactive`, `Nice=-5` are required; without them, the 60 FPS servo loop crawls.
+- `com.hmd.arm.plist` → `run.py` (pick-and-place cycle controller). MQTT-only client of `arm_bus`. No USB, no CPU priority needed.
 - `com.hmd.analyzer.plist` → `analyzer.py`. `EnvironmentVariables.PATH` must include `/Users/runner/.local/bin` so the `claude` CLI is found.
 - `com.hmd.dashboard.plist` → `python3 -m http.server 8000`.
+
+Plist templates are kept in `launchd/` in the repo so they're versioned alongside the code that depends on them.
 
 System LaunchDaemons at `/Library/LaunchDaemons/`:
 
@@ -26,13 +29,21 @@ System LaunchDaemons at `/Library/LaunchDaemons/`:
 
 All `python` invocations on the Mac Mini use `/Users/runner/miniconda3/envs/lerobot/bin/python` (the `lerobot` conda env).
 
-## The arm: `run.py`
+## The arm: `arm_bus.py` + `run.py`
 
-The recorded episode `demo5-clean` is split into four segments at frame indices: approach (0..199), grab (200..214), transport (215..324), return (325..554). **Approach and transport are replayed verbatim** from the parquet. **The grab and the failure return are synthesised programmatically** so retries, depth, and fault visuals are tunable via flags — do not edit the parquet to change grab behaviour.
+**Two-process architecture.** `arm_bus.py` owns the USB connection to the SO-101 and exposes an MQTT command surface (`arm/cmd`, `arm/result`, `arm/state`, `arm/health`) under `--topic-prefix`. `run.py` is a pure MQTT client that drives the pick-and-place cycle by sending `move` and `play` commands to the harness. The device-agent (separate repo at `~/work/device-agent`) uses the same protocol. Only `arm_bus` opens `/dev/tty.usbmodem...`.
 
-Key flags (full table in README): `--retry-offsets`, `--gripper-threshold`, `--descend-seconds`, `--close-seconds`, `--grip-settle-seconds`, `--wrist-grab-offset`, `--extra-depth`, `--fail-return-seconds`.
+Protocol (all under `{prefix}/`):
+- `arm/cmd` ← `{op: "move"|"play"|"stop", id, ...}` — clients send commands with correlation IDs
+- `arm/result` → `{id, ok, elapsed_s, [error]}` — harness publishes per-command outcomes
+- `arm/state` → `{positions: {motor.pos: ...}, ts}` — retained pose stream (commanded during motion, actual when idle at 10 Hz)
+- `arm/health` → `{bus_connected, ts}` — retained health flag
 
-All playback uses monotonic-clock timing (in `play()`, `interp_to()`) so FPS stays locked when computation overhead would otherwise drift.
+The recorded episode `demo5-clean` (bundled at `datasets/demo5-clean/`) is split at frame indices into approach (0..199), grab (200..214), transport (215..324), return (325..554). **Approach and transport are replayed verbatim** from the parquet via `play`. **Grab, between-retry rise, and failure return are synthesised programmatically** in `run.py` and sent as `move` commands. Do not edit the parquet to change grab behaviour.
+
+Key `run.py` flags (full table in README): `--retry-offsets`, `--gripper-threshold`, `--descend-seconds`, `--close-seconds`, `--grip-settle-seconds`, `--wrist-grab-offset`, `--extra-depth`, `--fail-return-seconds`.
+
+`run.py` blocks on each `arm/result` message before issuing the next command — motions are strictly serial. `--cmd-timeout` (default 30s) is the safety net if the harness dies mid-motion.
 
 ## Recurring gotchas
 
@@ -40,11 +51,20 @@ All playback uses monotonic-clock timing (in `play()`, `interp_to()`) so FPS sta
 - **Battery telemetry stops** — `ros_robot_controller` node hangs. Restart the ROS launch inside the puppypi container, then `systemctl restart puppy-responder`.
 - **Dashboard hangs on load** — almost always the broker default. Local copy of `mqtt.min.js` and a local-broker default with `connectTimeout: 5000` are bundled to avoid this; check those if it regresses.
 
-## Deploying a `run.py` change
+## Deploying changes
 
+For `run.py` (cycle controller, no USB):
 ```bash
 scp run.py runner@10.72.44.4:~/hannover-messe-demo/run.py
 ssh runner@10.72.44.4 'launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist; sleep 1; launchctl load ~/Library/LaunchAgents/com.hmd.arm.plist; sleep 3; tail -10 /tmp/hmd-arm.log'
 ```
 
-The plist hardcodes some `run.py` flags; remember to update both the file and the plist if you change a default that's also passed explicitly.
+For `arm_bus.py` (USB owner — restart drops servo bus briefly):
+```bash
+scp arm_bus.py runner@10.72.44.4:~/hannover-messe-demo/arm_bus.py
+ssh runner@10.72.44.4 'launchctl unload ~/Library/LaunchAgents/com.hmd.arm-bus.plist; sleep 1; launchctl load ~/Library/LaunchAgents/com.hmd.arm-bus.plist; sleep 3; tail -10 /tmp/hmd-arm-bus.log'
+```
+
+When restarting `arm_bus`, `run.py` will hit `--cmd-timeout` on its in-flight command. KeepAlive will restart `run.py` and it'll pick up where it left off (re-doing the approach because `at_source = False` at startup).
+
+If you change a `run.py` default that's also hardcoded as a flag in the plist, update both. Plist templates are in `launchd/`.
