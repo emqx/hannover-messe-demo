@@ -47,17 +47,44 @@ SO-101 Arm (USB) ──► Mac Mini (EMQX + Analyzer) ◄── PuppyPi Dog (WiF
 
 ### `run.py` -- Robotic Arm Controller
 
-Replays a recorded pick-and-place episode on the SO-101 arm in a loop. At a configured step, checks the gripper position -- if the gripper closed on nothing (below threshold), publishes a fault to EMQX, returns the arm to its initial position, and waits for a resume command on `.../arm/resume` before continuing.
+Drives the SO-101 arm through a pick-and-place loop. The recording (`demo5-clean`)
+is split into four segments at frame indices: approach (0..199), grab (200..214),
+transport (215..324), return (325..554). Approach and transport are replayed verbatim;
+the grab and the failure return are synthesised programmatically so retries and
+fault behaviour are fully tunable.
+
+**Per cycle:**
+
+1. **Approach** — replay frames 0..199 (only on the first cycle and after a fault;
+   between successful cycles the arm stays hovering above the source bin).
+2. **Grab retry loop** — for each `(pan, lift, elbow)` offset in `--retry-offsets`:
+   1. Interpolate down from the hover pose to the bottom of the bin with the gripper
+      open and the wrist curled inward (`--wrist-grab-offset`) so it doesn't catch
+      the bin lip. The bottom pose is pushed `--extra-depth` deeper than the recording.
+   2. Close the gripper over `--close-seconds`, then wait `--grip-settle-seconds`.
+   3. Read gripper position. Above `--gripper-threshold` → success (something held).
+   4. On failure, rise back to the hover pose (25° above the recorded pre-grab,
+      already wrist-curled) before the next attempt.
+3. **Success** — replay transport (frames 215..324), then `interp_via_raised`
+   back to the pre-grab hover (rises +`--to-source-lift`° before swinging across
+   so the gripper clears the bins).
+4. **All retries failed** — publish fault, play the **first quarter** of the
+   transport trajectory (matches the success motion so the audience sees the
+   start of a deliver), then interpolate to home over `--fail-return-seconds`.
+   Wait for a resume on `.../arm/resume`.
+
+All playback (recorded frames and interpolations) uses monotonic-clock timing
+so FPS stays locked even when computation overhead would otherwise drift.
 
 **Requirements:** Python 3, `paho-mqtt`, `pandas`, `lerobot`
 
 **Run (on Mac Mini):**
 
 ```bash
-ssh runner@192.168.1.112
-cd ~/lerobot
+ssh runner@192.168.2.1
 conda activate lerobot
-python run.py
+cd ~/hannover-messe-demo
+python run.py --broker 192.168.2.1 --fps 60
 ```
 
 All options can be set via CLI flags or environment variables (CLI takes precedence):
@@ -67,29 +94,30 @@ All options can be set via CLI flags or environment variables (CLI takes precede
 | `--port` | `ROBOT_PORT` | `/dev/tty.usbmodem5B3E1199171` | USB serial port |
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
-| `--dataset` | `DATASET_PATH` | `~/.cache/.../demo3` | Dataset directory |
+| `--dataset` | `DATASET_PATH` | `./datasets/demo5-clean` (bundled) | Dataset directory |
 | `--episode` | `EPISODE` | `0` | Episode to replay |
-| `--gripper-check-step` | `GRIPPER_CHECK_STEP` | `180` | Step to check gripper |
-| `--gripper-threshold` | `GRIPPER_EMPTY_THRESHOLD` | `19.0` | Below this = failed pick |
-| `--start-step` | `START_STEP` | `0` | First step to replay |
-| `--end-step` | `END_STEP` | `345` | Last step to replay |
-| `--fps` | `FPS` | `30` | Playback speed |
-| `--debug` | `DEBUG=1` | off | Print gripper values every step, then exit |
+| `--approach-end` | — | `200` | First frame of grab segment |
+| `--grab-end` | — | `215` | First frame of transport (= original grab bottom pose) |
+| `--transport-end` | — | `325` | First frame of return |
+| `--retry-offsets` | — | `0,5,0;10,7,0;-10,7,0;0,10,0` | `(pan,lift,elbow)` offsets in degrees, semicolon-separated. First attempt is centre. |
+| `--gripper-threshold` | `GRIPPER_EMPTY_THRESHOLD` | `19.0` | Above this after close = something held |
+| `--descend-seconds` | — | `0.5` | Open-gripper descent into bin |
+| `--close-seconds` | — | `0.4` | Gripper close at bottom |
+| `--grip-settle-seconds` | — | `0.5` | Wait after close before reading position |
+| `--abort-seconds` | — | `1.0` | Rise back to hover between failed attempts |
+| `--wrist-grab-offset` | — | `10.0` | Degrees to curl `wrist_flex` inward during descent |
+| `--extra-depth` | — | `8.0` | Extra `shoulder_lift` to push deeper than the recording's bottom |
+| `--to-source-seconds` | — | `1.5` | After success: drop pose → pre-grab hover |
+| `--to-source-lift` | — | `30.0` | Lift raised during the cross-back so the gripper clears bins |
+| `--fail-return-seconds` | — | `1.5` | After fault midpoint: trajectory midpoint → home |
+| `--fps` | `FPS` | `30` | Playback frames per second (we run 60 in production) |
+| `--debug` | `DEBUG=1` | off | Dry run: replay the entire raw episode logging gripper at every frame, then exit |
 
-**Debug mode** -- run one pass printing gripper position at every step to find the right threshold and check step:
-
-```bash
-python run.py --debug
-```
-
-### `inspect_episode.py` -- Episode Inspector
-
-Prints per-window movement summary for a recorded episode and recommends `--start-step` / `--end-step` values for `run.py`.
-
-```bash
-python inspect_episode.py
-python inspect_episode.py --dataset /path/to/dataset --episode 2 --window 60
-```
+**Tuning the grab for a different object/bin:** start with `--retry-offsets`
+(lateral coverage, in degrees of pan), `--extra-depth` (how deep into the bin),
+`--gripper-threshold` (set just above what the gripper reads when closed on
+nothing — use `--debug` to find it), and `--wrist-grab-offset` (how much to
+angle the gripper inward to clear the bin lip).
 
 ### `puppy_responder.py` -- PuppyPi Fault Responder
 
@@ -121,7 +149,7 @@ docker exec -it puppypi /bin/bash -c "cd /home/ubuntu/software/puppypi_control &
 
 **Run headless as a systemd service (survives reboots, auto-restarts on failure):**
 
-The demo-tuned wrapper lives at `/home/ubuntu/software/puppypi_control/run_puppy_responder.sh` inside the container — it sources ROS Noetic + puppypi overlays, unbuffers Python stdout, and execs `puppy_responder.py` with the current demo flags (`--broker 192.168.1.112 --topic-prefix emqx/hannover/demo --turn-duration 1.92 --inspection-pitch 0 --walk-duration 5 --approach-duration 2`). Edit the wrapper to tweak flags, then `sudo systemctl restart puppy-responder`.
+The demo-tuned wrapper lives at `/home/ubuntu/software/puppypi_control/run_puppy_responder.sh` inside the container — it sources ROS Noetic + puppypi overlays, unbuffers Python stdout, and execs `puppy_responder.py` with the current demo flags (`--broker 192.168.2.1 --topic-prefix emqx/hannover/demo --turn-duration 1.92 --inspection-pitch 0 --walk-duration 5 --approach-duration 2`). Edit the wrapper to tweak flags, then `sudo systemctl restart puppy-responder`.
 
 Systemd unit on the Pi host (one-time install):
 
@@ -191,7 +219,7 @@ Runs on the Mac Mini. Collects camera frames from the dog, classifies when `insp
 **Run (on Mac Mini):**
 
 ```bash
-ssh runner@192.168.1.112
+ssh runner@192.168.2.1
 python analyzer.py
 ```
 
@@ -347,12 +375,12 @@ What it shows:
 
 ## Services on the Mac Mini
 
-Three components run as user-level `launchd` agents on the Mac Mini (`runner@192.168.1.112`). They start at login, auto-restart on crash (`KeepAlive`, `ThrottleInterval=10`), and log to `/tmp/hmd-*.log`. The arm agent is marked `ProcessType=Interactive` with `Nice=-5` so macOS schedules it on a performance core — without this, a user LaunchAgent is treated as a background daemon and the 30 FPS servo loop runs noticeably slowly.
+Three components run as user-level `launchd` agents on the Mac Mini (`runner@10.72.44.4` over upstream WiFi, or `runner@192.168.2.1` from the booth LAN). They start at login, auto-restart on crash (`KeepAlive`, `ThrottleInterval=10`), and log to `/tmp/hmd-*.log`. The arm agent is marked `ProcessType=Interactive` with `Nice=-5` so macOS schedules it on a performance core — without this, a user LaunchAgent is treated as a background daemon and the 60 FPS servo loop runs noticeably slowly.
 
 | Service | Plist | Command | Log |
 |---------|-------|---------|-----|
-| `com.hmd.arm` | `~/Library/LaunchAgents/com.hmd.arm.plist` | `python run.py --broker 192.168.1.112 --dataset ~/.cache/huggingface/lerobot/Xbox6149/demo5 --episode 0 --gripper-check-step 330 --end-step 540 --fps 30` | `/tmp/hmd-arm.log` |
-| `com.hmd.analyzer` | `~/Library/LaunchAgents/com.hmd.analyzer.plist` | `python analyzer.py --broker 192.168.1.112 --claude` | `/tmp/hmd-analyzer.log` |
+| `com.hmd.arm` | `~/Library/LaunchAgents/com.hmd.arm.plist` | `python run.py --broker 192.168.2.1 --fps 60` (uses bundled `./datasets/demo5-clean`) | `/tmp/hmd-arm.log` |
+| `com.hmd.analyzer` | `~/Library/LaunchAgents/com.hmd.analyzer.plist` | `python analyzer.py --broker 192.168.2.1 --claude` | `/tmp/hmd-analyzer.log` |
 | `com.hmd.dashboard` | `~/Library/LaunchAgents/com.hmd.dashboard.plist` | `python3 -m http.server 8000 --bind 0.0.0.0` | `/tmp/hmd-dashboard.log` |
 
 All three use the `lerobot` conda env Python at `/Users/runner/miniconda3/envs/lerobot/bin/python` (except the dashboard, which only needs system `python3`). The analyzer plist puts `/Users/runner/.local/bin` on `PATH` so the `claude` CLI is findable.
@@ -361,22 +389,22 @@ Day-to-day:
 
 ```bash
 # Status
-ssh runner@192.168.1.112 'launchctl list | grep hmd'
+ssh runner@192.168.2.1 'launchctl list | grep hmd'
 
 # Follow a log
-ssh runner@192.168.1.112 'tail -f /tmp/hmd-arm.log'
+ssh runner@192.168.2.1 'tail -f /tmp/hmd-arm.log'
 
 # Restart one service
-ssh runner@192.168.1.112 'launchctl kickstart -k gui/$(id -u)/com.hmd.arm'
+ssh runner@192.168.2.1 'launchctl kickstart -k gui/$(id -u)/com.hmd.arm'
 
 # Stop / start (pick up plist edits)
-ssh runner@192.168.1.112 'launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist'
-ssh runner@192.168.1.112 'launchctl load   ~/Library/LaunchAgents/com.hmd.arm.plist'
+ssh runner@192.168.2.1 'launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist'
+ssh runner@192.168.2.1 'launchctl load   ~/Library/LaunchAgents/com.hmd.arm.plist'
 ```
 
 Edit the plist, then `unload`+`load` to pick up the change — `launchctl kickstart` only restarts the existing definition.
 
-The dashboard is reachable on the booth LAN at `http://192.168.1.112:8000/dashboard.html`. It connects directly to the MQTT broker over WebSockets (see `dashboard.html` for its settings modal).
+The dashboard is reachable on the booth LAN at `http://192.168.2.1:8000/dashboard.html`. It connects directly to the MQTT broker over WebSockets (see `dashboard.html` for its settings modal).
 
 ## Demo Flow
 
@@ -396,8 +424,8 @@ To resume manually: `mosquitto_pub -h <broker> -t "emqx/hannover/demo/arm/resume
 ### Daily startup
 
 1. Power on the Mac Mini, GL.iNet travel router, arm, and PuppyPi. The three Mac services and the PuppyPi `puppy-responder.service` start automatically at boot.
-2. Verify the broker: the travel router runs the Mac Mini on `192.168.1.112`; EMQX is started by `homebrew.mxcl.emqx@6` at boot.
-3. Open `http://192.168.1.112:8000/dashboard.html` on the booth laptop. Confirm green dots on Arm, Dog, Analyzer and that the battery card is populated.
+2. Verify the broker: the travel router runs the Mac Mini on `192.168.2.1`; EMQX is started by `homebrew.mxcl.emqx@6` at boot.
+3. Open `http://192.168.2.1:8000/dashboard.html` on the booth laptop. Confirm green dots on Arm, Dog, Analyzer and that the battery card is populated.
 4. Place the PuppyPi on its starting mark, facing the arm.
 
 The arm will begin its pick-and-place loop immediately and publish a fault the first time the bin is empty.
@@ -411,7 +439,7 @@ The dog stays at the inspection point after photographing — it does **not** au
 If the arm is paused waiting on `arm/resume` and the analyzer didn't auto-resume (it shouldn't — the plist has no `--auto-resume`), click **Resume arm** on the dashboard, or:
 
 ```bash
-mosquitto_pub -h 192.168.1.112 -t "emqx/hannover/demo/arm/resume" -m "go"
+mosquitto_pub -h 192.168.2.1 -t "emqx/hannover/demo/arm/resume" -m "go"
 ```
 
 ### If the arm stops moving or moves very slowly
@@ -442,7 +470,7 @@ At the venue, connect a laptop to the dog's AP, SSH in, edit the file back to `W
 Services will still be running when you power-cycle; no graceful shutdown is required. If you want to stop everything cleanly:
 
 ```bash
-ssh runner@192.168.1.112 '
+ssh runner@192.168.2.1 '
   launchctl unload ~/Library/LaunchAgents/com.hmd.arm.plist
   launchctl unload ~/Library/LaunchAgents/com.hmd.analyzer.plist
   launchctl unload ~/Library/LaunchAgents/com.hmd.dashboard.plist

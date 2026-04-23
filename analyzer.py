@@ -67,10 +67,36 @@ if args.claude:
     print("Using 'claude -p' for classification (no local model loaded)")
 
 RECOMMENDATIONS = {
-    "empty_bin": "Source bin is empty. Refill required before resuming production.",
+    "empty_bin": "Source bin is empty or missing. Refill required before resuming production.",
     "wrong_item": "Incorrect items in source bin. Remove foreign objects and restock correct parts.",
     "clear": "Source bin looks normal. Possible transient fault -- safe to resume.",
+    "error": "Analyzer could not classify the scene. Manual inspection required; do NOT auto-resume.",
 }
+
+
+def _load_claude_auth_env():
+    """Load CLAUDE_CODE_OAUTH_TOKEN (or ANTHROPIC_API_KEY) from ~/.claude.auth if present.
+
+    LaunchAgents can't read the user's login keychain reliably, so we keep the token in a
+    shell-style env file (`KEY=value` per line) and merge it into the subprocess env.
+    """
+    path = os.path.expanduser("~/.claude.auth")
+    if not os.path.exists(path):
+        return {}
+    env = {}
+    with open(path) as f:
+        for line in f:
+            line = line.strip()
+            if not line or line.startswith("#") or "=" not in line:
+                continue
+            k, v = line.split("=", 1)
+            env[k.strip()] = v.strip().strip('"').strip("'")
+    return env
+
+
+CLAUDE_AUTH_ENV = _load_claude_auth_env()
+if args.claude and CLAUDE_AUTH_ENV:
+    print(f"Loaded {list(CLAUDE_AUTH_ENV.keys())} from ~/.claude.auth")
 
 # --- In-flight inspection state ---
 # Each inspection opens a fresh /tmp/hmd-analyzer-<ts>-xxxx/ directory and streams JPEGs
@@ -89,14 +115,24 @@ def _new_inspection_dir():
 
 
 CLAUDE_PROMPT = (
-    "You are inspecting images from a robot dog's camera. "
-    "The dog is inspecting the SOURCE BIN of a robotic-arm pick-and-place station that just "
-    "failed to pick an item. "
-    "Multiple images may be provided from different angles (looking right / direct / left).\n\n"
-    "Classify the source bin into exactly ONE of:\n"
-    "  - 'empty_bin': the bin is empty, or has too few items for the gripper to grab\n"
-    "  - 'wrong_item': the bin contains foreign/incorrect objects (wrong color, trash, tools)\n"
-    "  - 'clear': the bin looks well-stocked with the correct parts (transient fault, safe to resume)\n\n"
+    "You are inspecting images from a robot dog's camera at a pick-and-place station that just "
+    "failed to grab a part. Your job is to diagnose the SOURCE BIN.\n\n"
+    "Scene layout (important):\n"
+    "  - The SOURCE BIN is always on the RIGHT side of the frame.\n"
+    "  - When healthy, it is FULL of identical correct parts (well-stocked, reachable by the gripper).\n"
+    "  - The left side of the frame is the drop/target area and is not what you are judging.\n"
+    "  - Multiple images may be provided from different angles (looking right / direct / left).\n\n"
+    "Classify into exactly ONE of:\n"
+    "  - 'empty_bin': the bin on the right is empty, nearly empty (too few parts for the gripper), "
+    "OR the bin is missing / not visible / knocked over / out of frame. If you cannot clearly see "
+    "a full bin on the right, choose this.\n"
+    "  - 'wrong_item': the bin contains foreign/incorrect objects (wrong color, trash, tools, debris) "
+    "mixed in or instead of the correct parts.\n"
+    "  - 'clear': the bin on the right is clearly visible AND full of the correct parts. Only pick "
+    "this when you are confident the bin looks healthy -- a transient fault is the only remaining "
+    "explanation.\n\n"
+    "When in doubt, prefer 'empty_bin' over 'clear' -- a false 'clear' causes the arm to resume "
+    "into a bad state.\n\n"
     "Reply with ONLY a single JSON object on one line, no prose, no code fences:\n"
     '{"classification": "empty_bin|wrong_item|clear", "confidence": 0.0-1.0, "reasoning": "one short sentence"}\n'
 )
@@ -109,39 +145,42 @@ def _classify_claude(paths):
     t0 = time.time()
     prompt = CLAUDE_PROMPT + "\nImages:\n" + "\n".join(f"@{p}" for p in paths)
 
+    env = {**os.environ, **CLAUDE_AUTH_ENV}
+
     try:
         result = subprocess.run(
             ["claude", "-p", prompt],
-            capture_output=True, text=True, timeout=args.claude_timeout,
+            capture_output=True, text=True, timeout=args.claude_timeout, env=env,
         )
     except subprocess.TimeoutExpired:
         print(f"claude -p timed out after {args.claude_timeout}s")
-        return "clear", 0.0, (time.time() - t0) * 1000
+        return "error", 0.0, (time.time() - t0) * 1000
 
     inference_ms = (time.time() - t0) * 1000
 
+    # claude CLI prints auth / usage errors to stdout, not stderr -- log both.
     if result.returncode != 0:
-        print(f"claude -p exit {result.returncode}: {result.stderr[:200]}")
-        return "clear", 0.0, inference_ms
+        print(f"claude -p exit {result.returncode}: stdout={result.stdout[:300]!r} stderr={result.stderr[:200]!r}")
+        return "error", 0.0, inference_ms
 
     match = re.search(r"\{.*?\}", result.stdout, re.DOTALL)
     if not match:
         print(f"No JSON in claude output: {result.stdout[:200]}")
-        return "clear", 0.0, inference_ms
+        return "error", 0.0, inference_ms
     try:
         parsed = json.loads(match.group(0))
     except json.JSONDecodeError as e:
         print(f"JSON parse failed ({e}); raw: {result.stdout[:200]}")
-        return "clear", 0.0, inference_ms
+        return "error", 0.0, inference_ms
 
     cls = parsed.get("classification", "clear")
     conf = float(parsed.get("confidence", 0.0))
     reasoning = parsed.get("reasoning", "")
     if reasoning:
         print(f"Claude reasoning: {reasoning}")
-    if cls not in RECOMMENDATIONS:
-        print(f"Unknown class '{cls}' from Claude, defaulting to 'clear'")
-        cls = "clear"
+    if cls not in RECOMMENDATIONS or cls == "error":
+        print(f"Unknown class '{cls}' from Claude, flagging as error")
+        cls = "error"
     return cls, conf, inference_ms
 
 
@@ -214,8 +253,9 @@ def do_classify(client):
         "timestamp": time.time()
     }))
 
-    # Auto-resume after a delay (separate thread to not block MQTT)
-    if args.auto_resume:
+    # Auto-resume after a delay (separate thread to not block MQTT).
+    # Skip on 'error' -- we don't know the bin state, so operator must intervene.
+    if args.auto_resume and class_name != "error":
         def delayed_resume():
             print(f"Auto-resuming arm in {args.resume_delay}s...")
             time.sleep(args.resume_delay)

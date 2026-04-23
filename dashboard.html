@@ -101,6 +101,7 @@
     .alert.empty_bin { border-left-color: var(--err); }
     .alert.wrong_item { border-left-color: var(--warn); }
     .alert.clear { border-left-color: var(--ok); }
+    .alert.error { border-left-color: var(--err); }
     .alert .label {
       font-size: 10px;
       text-transform: uppercase;
@@ -501,7 +502,7 @@
   <script>
     // --- Settings (localStorage + URL query overrides) ---
     const DEFAULTS = {
-      broker: "ws://192.168.1.112:8083/mqtt",
+      broker: "ws://192.168.2.1:8083/mqtt",
       prefix: "emqx/hannover/demo",
       username: "",
       password: "",

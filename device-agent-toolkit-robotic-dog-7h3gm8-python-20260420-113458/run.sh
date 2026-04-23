@@ -45,18 +45,27 @@ fi
 # Multiple entries:
 #   MQTT_HOST_ALIASES=192.168.1.125 tenant-a.localdev.com;10.0.0.2 emqx.internal
 if [ -n "${MQTT_HOST_ALIASES:-}" ]; then
-  while IFS= read -r line; do
-    line="${line#"${line%%[![:space:]]*}"}"  # ltrim
-    line="${line%"${line##*[![:space:]]}"}"  # rtrim
-    [ -z "$line" ] && continue
-    if ! grep -qxF "$line" /etc/hosts 2>/dev/null; then
-      if echo "$line" >> /etc/hosts 2>/dev/null; then
-        echo "[run.sh] /etc/hosts += $line"
-      else
-        echo "[run.sh] WARN could not write /etc/hosts (not root?): $line"
-      fi
-    fi
-  done <<< "${MQTT_HOST_ALIASES//;/$'\n'}"
+  # Managed marker section: rewrite every launch so stale entries (e.g. a
+  # previous IP for the same hostname) don't shadow the current value. Without
+  # this, getent returns whichever matching line appears first in /etc/hosts.
+  tmpfile=$(mktemp)
+  awk '/^# BEGIN MQTT_HOST_ALIASES$/{skip=1; next} /^# END MQTT_HOST_ALIASES$/{skip=0; next} !skip' /etc/hosts > "$tmpfile"
+  {
+    printf "# BEGIN MQTT_HOST_ALIASES\n"
+    while IFS= read -r line; do
+      line="${line#"${line%%[![:space:]]*}"}"  # ltrim
+      line="${line%"${line##*[![:space:]]}"}"  # rtrim
+      [ -z "$line" ] && continue
+      printf "%s\n" "$line"
+    done <<< "${MQTT_HOST_ALIASES//;/$'\n'}"
+    printf "# END MQTT_HOST_ALIASES\n"
+  } >> "$tmpfile"
+  if cat "$tmpfile" > /etc/hosts 2>/dev/null; then
+    echo "[run.sh] /etc/hosts MQTT_HOST_ALIASES section rewritten"
+  else
+    echo "[run.sh] WARN could not write /etc/hosts (not root?)"
+  fi
+  rm -f "$tmpfile"
 fi
 
 # PYTHONUNBUFFERED so journald sees output live instead of after stdout's
