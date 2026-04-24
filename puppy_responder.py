@@ -457,6 +457,11 @@ def respond(client, fault):
     print("Standing up...")
     runActionGroup("stand.d6ac", wait=True)
     time.sleep(0.5)
+    # Sync puppy_control's internal PuppyPose to the physical Stand pose.
+    # Without this, the gait controller still uses its startup default
+    # (LieDown: x_shift=+2, height=-5), which mismatches the actual leg
+    # geometry and makes the first walk go backward.
+    publish_pose()
 
     if _vel_pub is not None:
         # Walk forward (about one body length)
