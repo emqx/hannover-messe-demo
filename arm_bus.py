@@ -64,6 +64,15 @@ def main():
 
     robot = SO101Follower(SO101FollowerConfig(port=args.port, id="follower_arm"))
     robot.connect()
+    # lerobot's configure() leaves torque enabled, but we've seen cases where
+    # the arm returns from a hand-manipulated or previously-disconnected state
+    # with torque still off: send_action succeeds but the servos don't move.
+    # Force-enable to guarantee motion.
+    try:
+        robot.bus.enable_torque()
+        print("Torque enabled on all motors")
+    except Exception as e:
+        print(f"enable_torque failed: {e}")
     print(f"Connected to SO-101 on {args.port}")
 
     cmd_queue = queue.Queue()

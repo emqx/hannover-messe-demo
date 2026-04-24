@@ -59,7 +59,7 @@ MOTOR_NAMES = ["shoulder_pan", "shoulder_lift", "elbow_flex",
                "wrist_flex", "wrist_roll", "gripper"]
 POS_KEYS = [f"{n}.pos" for n in MOTOR_NAMES]
 
-MAX_DELTA = 45.0
+MAX_DELTA = 120.0
 
 
 def _clamp(pose: dict[str, float]) -> dict[str, float]:

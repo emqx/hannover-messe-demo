@@ -14,8 +14,33 @@
     },
     "gripper_position": {
       "type": "float",
-      "description": "Current gripper opening position as a percentage.",
+      "description": "Current gripper opening (degrees). ~0 = closed, ~31 = open.",
       "defaultValue": 100
+    },
+    "shoulder_pan_position": {
+      "type": "float",
+      "description": "Current shoulder_pan joint angle in degrees.",
+      "defaultValue": 0
+    },
+    "shoulder_lift_position": {
+      "type": "float",
+      "description": "Current shoulder_lift joint angle in degrees.",
+      "defaultValue": 0
+    },
+    "elbow_flex_position": {
+      "type": "float",
+      "description": "Current elbow_flex joint angle in degrees.",
+      "defaultValue": 0
+    },
+    "wrist_flex_position": {
+      "type": "float",
+      "description": "Current wrist_flex joint angle in degrees.",
+      "defaultValue": 0
+    },
+    "wrist_roll_position": {
+      "type": "float",
+      "description": "Current wrist_roll joint angle in degrees.",
+      "defaultValue": 0
     },
     "motor_temperature": {
       "type": "float",

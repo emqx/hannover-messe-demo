@@ -360,6 +360,11 @@ class GeneratedDevice:
   "arm_state": "idle",
   "cycle_status": "idle",
   "gripper_position": 100,
+  "shoulder_pan_position": 0.0,
+  "shoulder_lift_position": 0.0,
+  "elbow_flex_position": 0.0,
+  "wrist_flex_position": 0.0,
+  "wrist_roll_position": 0.0,
   "motor_temperature": 41.8,
   "motor_current": 1.6,
   "fault_state": "ok"
@@ -496,8 +501,20 @@ class GeneratedDevice:
                 self._state["fault_state"] = details.get("error", "motion_failed")
 
             pose = self._arm.read_pose(timeout=1.0)
-            if pose and "gripper.pos" in pose:
-                self._state["gripper_position"] = float(pose["gripper.pos"])
+            if pose:
+                # Surface every joint angle in telemetry so the LLM can reason
+                # about current pose. Field names mirror the device-spec.json.
+                _joint_to_field = {
+                    "shoulder_pan.pos": "shoulder_pan_position",
+                    "shoulder_lift.pos": "shoulder_lift_position",
+                    "elbow_flex.pos": "elbow_flex_position",
+                    "wrist_flex.pos": "wrist_flex_position",
+                    "wrist_roll.pos": "wrist_roll_position",
+                    "gripper.pos": "gripper_position",
+                }
+                for src, dst in _joint_to_field.items():
+                    if src in pose:
+                        self._state[dst] = float(pose[src])
 
             self.publish_state_snapshot()
 
@@ -576,6 +593,16 @@ class GeneratedDevice:
 
         if cmd == "play_keyframes":
             keyframes = params.get("keyframes") or []
+            # The device-agent platform sometimes serialises arrays as objects
+            # with stringified indices (e.g. {"0": {...}, "1": {...}, "length": 3})
+            # or even double-wraps as {"keyframes": [...]}. Normalise all forms.
+            if isinstance(keyframes, dict):
+                if "keyframes" in keyframes and isinstance(keyframes["keyframes"], (list, dict)):
+                    keyframes = keyframes["keyframes"]
+                if isinstance(keyframes, dict):
+                    # collect numeric-keyed entries, drop "length" etc
+                    numbered = [(int(k), v) for k, v in keyframes.items() if str(k).isdigit()]
+                    keyframes = [v for _, v in sorted(numbered)]
             if not isinstance(keyframes, list) or not keyframes:
                 return False, {"error": "no_keyframes"}
             total = 0.0
