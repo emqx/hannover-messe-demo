@@ -32,6 +32,7 @@ While idle, state is published at IDLE_FPS reading actual pose from the bus.
 import argparse
 import json
 import os
+import secrets
 import queue
 import threading
 import time
@@ -55,6 +56,10 @@ def main():
     parser.add_argument("--port", default=os.environ.get("ROBOT_PORT", "/dev/tty.usbmodem5B3E1199171"))
     parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "192.168.2.1"))
     parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"))
+    # broker.emqx.io gives each username its own topic space. Use the same username for
+    # arm_bus.py and run.py.
+    parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME") or f"emqx-{secrets.token_hex(8)}",
+                        help="MQTT username (default: random)")
     args = parser.parse_args()
 
     cmd_topic = f"{args.topic_prefix}/arm/cmd"
@@ -119,6 +124,8 @@ def main():
 
     client.on_connect = on_connect
     client.on_message = on_message
+    print(f"Username: {args.username}")
+    client.username_pw_set(args.username)
     client.connect(args.broker, 1883)
     client.loop_start()
 

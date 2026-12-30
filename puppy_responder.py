@@ -14,6 +14,7 @@ The dog stays at the inspection point after photographing; an operator resets it
 import argparse
 import math
 import os
+import secrets
 import json
 import time
 import threading
@@ -27,6 +28,10 @@ parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "broker.em
                     help="MQTT broker address")
 parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"),
                     help="MQTT topic prefix")
+# broker.emqx.io gives each username its own topic space. Use the same username for
+# run.py, puppy_responder.py, analyzer.py and the dashboard.
+parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME") or f"emqx-{secrets.token_hex(8)}",
+                    help="MQTT username (default: random)")
 parser.add_argument("--image-topic", default=os.environ.get("IMAGE_TOPIC", "/usb_cam/image_raw"),
                     help="ROS image topic to subscribe to (default: /usb_cam/image_raw)")
 parser.add_argument("--no-camera", action="store_true",
@@ -494,6 +499,8 @@ def main():
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
     client.on_message = on_message
+    print(f"Username: {args.username}")
+    client.username_pw_set(args.username)
     client.connect(args.broker, 1883)
 
     # Periodic battery telemetry (runs in both production and capture-loop modes)

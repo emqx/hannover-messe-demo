@@ -11,6 +11,7 @@ training-data collection.
 """
 import argparse
 import os
+import secrets
 import json
 import shutil
 import tempfile
@@ -24,6 +25,10 @@ parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "broker.em
                     help="MQTT broker address")
 parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"),
                     help="MQTT topic prefix")
+# broker.emqx.io gives each username its own topic space. Use the same username for
+# run.py, puppy_responder.py, analyzer.py and the dashboard.
+parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME") or f"emqx-{secrets.token_hex(8)}",
+                    help="MQTT username (default: random)")
 parser.add_argument("--model", default=os.environ.get("YOLO_MODEL", "hannover-best.pt"),
                     help="Path to YOLO model")
 parser.add_argument("--device", default=os.environ.get("INFERENCE_DEVICE", "mps"),
@@ -330,6 +335,8 @@ def main():
     client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
     client.on_connect = on_connect
     client.on_message = on_message
+    print(f"Username: {args.username}")
+    client.username_pw_set(args.username)
     client.connect(args.broker, 1883)
 
     if args.mock:

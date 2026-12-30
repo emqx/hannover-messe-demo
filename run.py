@@ -14,6 +14,7 @@ Per cycle:
 """
 import argparse
 import os
+import secrets
 import time
 import json
 import threading
@@ -62,6 +63,10 @@ parser.add_argument("--broker", default=os.environ.get("MQTT_BROKER", "broker.em
                     help="MQTT broker address")
 parser.add_argument("--topic-prefix", default=os.environ.get("TOPIC_PREFIX", "emqx/hannover/demo"),
                     help="MQTT topic prefix")
+# broker.emqx.io gives each username its own topic space. Use the same username for
+# run.py, arm_bus.py, puppy_responder.py, analyzer.py and the dashboard.
+parser.add_argument("--username", default=os.environ.get("MQTT_USERNAME") or f"emqx-{secrets.token_hex(8)}",
+                    help="MQTT username (default: random)")
 parser.add_argument("--dataset", default=os.environ.get("DATASET_PATH", str(Path(__file__).parent / "datasets/demo5-clean")),
                     help="Path to the dataset directory. Defaults to the bundled demo5-clean in the repo.")
 parser.add_argument("--episode", type=int, default=int(os.environ.get("EPISODE", "0")),
@@ -172,6 +177,8 @@ def on_message(_c, _u, msg):
 client = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)
 client.on_connect = on_connect
 client.on_message = on_message
+print(f"Username: {args.username}")
+client.username_pw_set(args.username)
 client.connect(args.broker, 1883)
 client.loop_start()
 
