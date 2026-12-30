@@ -43,6 +43,10 @@ SO-101 Arm (USB) ──► Mac Mini (EMQX + Analyzer) ◄── PuppyPi Dog (WiF
 | `.../inspection/result` | Analyzer | YOLO classification + confidence |
 | `.../operator/alert` | Analyzer | Human-readable recommendation |
 
+### Username on broker.emqx.io
+
+The scripts connect to the public broker broker.emqx.io by default. It gives each username its own topic space, so all components must use the same username. Each script (`run.py`, `arm_bus.py`, `puppy_responder.py`, `analyzer.py`) takes it from `--username` or `MQTT_USERNAME`, or generates a random one, and prints it at start (`Username: emqx-...`). Pass the printed username to the other scripts, and set it in the dashboard settings. Use a unique, hard-to-guess username, for example a long random string.
+
 ## Components
 
 ### `run.py` -- Robotic Arm Controller
@@ -94,6 +98,7 @@ All options can be set via CLI flags or environment variables (CLI takes precede
 | `--port` | `ROBOT_PORT` | `/dev/tty.usbmodem5B3E1199171` | USB serial port |
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--username` | `MQTT_USERNAME` | random | MQTT username. Use the same one for all components |
 | `--dataset` | `DATASET_PATH` | `./datasets/demo5-clean` (bundled) | Dataset directory |
 | `--episode` | `EPISODE` | `0` | Episode to replay |
 | `--approach-end` | — | `200` | First frame of grab segment |
@@ -190,6 +195,7 @@ The device-agent toolkit (`robotic-dog-device.service`, see `device-agent-toolki
 |------|---------|---------|-------------|
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--username` | `MQTT_USERNAME` | random | MQTT username. Use the same one for all components |
 | `--image-topic` | `IMAGE_TOPIC` | `/usb_cam/image_raw` | ROS image topic to pull frames from |
 | `--no-camera` | | off | Skip camera, pose-only inspection |
 | `--look-turn-duration` | | `0.5` | Seconds to spin the body (at `--turn-speed`) for each look view. Hiwonder's `Pose.yaw` is a no-op, so we use the gait yaw_rate for a real micro-turn. |
@@ -227,6 +233,7 @@ python analyzer.py
 |------|---------|---------|-------------|
 | `--broker` | `MQTT_BROKER` | `broker.emqx.io` | MQTT broker address |
 | `--topic-prefix` | `TOPIC_PREFIX` | `emqx/hannover/demo` | MQTT topic prefix |
+| `--username` | `MQTT_USERNAME` | random | MQTT username. Use the same one for all components |
 | `--model` | `YOLO_MODEL` | `hannover-best.pt` | Path to trained YOLO model |
 | `--device` | `INFERENCE_DEVICE` | `mps` | Inference device (mps/cpu/cuda) |
 | `--auto-resume` | | off | Auto-publish `.../arm/resume` after classification |
@@ -271,12 +278,13 @@ One folder per class. Stop and restart between classes so each class lands in it
 ```bash
 python analyzer.py \
   --broker broker.emqx.io \
+  --username <your-username> \
   --topic-prefix emqx/hannover/demo \
   --mock \
   --save-images ./training-data/empty_bin
 ```
 
-`--mock` skips YOLO (you don't have a model yet). Each received frame is written as `./training-data/<class>/<timestamp>.jpg`.
+Use the same `<your-username>` for the analyzer and the dog. `--mock` skips YOLO (you don't have a model yet). Each received frame is written as `./training-data/<class>/<timestamp>.jpg`.
 
 ### 3. Start the dog in capture-loop mode (Pi container)
 
@@ -286,6 +294,7 @@ docker exec -it 82df bash -c "source /opt/ros/noetic/setup.bash && \
   cd /home/ubuntu/software/puppypi_control && \
   python3 puppy_responder.py \
     --broker broker.emqx.io \
+    --username <your-username> \
     --topic-prefix emqx/hannover/demo \
     --capture-loop"
 ```
@@ -340,8 +349,8 @@ Best weights land at `runs/classify/train*/weights/best.pt`.
 
 ```bash
 cp runs/classify/train/weights/best.pt ./hannover-best.pt
-python analyzer.py --broker broker.emqx.io --topic-prefix emqx/hannover/demo \
-  --model hannover-best.pt --auto-resume
+python analyzer.py --broker broker.emqx.io --username <your-username> \
+  --topic-prefix emqx/hannover/demo --model hannover-best.pt --auto-resume
 ```
 
 Drop `--mock`. If a class is consistently misclassified, repeat the capture loop for that scenario and retrain.
@@ -363,6 +372,7 @@ The broker and topic prefix can be configured two ways:
    ```
    dashboard.html?broker=wss://broker.emqx.io:8084/mqtt&prefix=emqx/hannover/demo
    ```
+   The query string does not set the username. With broker.emqx.io, set the username that the scripts print in the Settings modal.
 
 The broker URL supports `ws://` (plain) and `wss://` (TLS). For private brokers with self-signed TLS certificates, trust the CA at the OS or browser level first — the browser's TLS stack can't be overridden from JavaScript.
 
@@ -417,7 +427,7 @@ The dashboard is reachable on the booth LAN at `http://192.168.2.1:8000/dashboar
 7. Resume command sent to `.../arm/resume` (auto-resume from analyzer, Rule Engine, or manual)
 8. Arm resumes cycling
 
-To resume manually: `mosquitto_pub -h <broker> -t "emqx/hannover/demo/arm/resume" -m "go"`
+To resume manually: `mosquitto_pub -h <broker> -u <username> -t "emqx/hannover/demo/arm/resume" -m "go"`
 
 ## Operator Manual
 
